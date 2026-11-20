@@ -4,7 +4,7 @@
   "enabled": true,
   "deter_endpoint": "/siren",
   "stop_endpoint": "/stop",
-  "ip_2": "192.168.137.64",
+  "ip_2": "192.168.137.214",
   "port_2": 80,
   "enabled_2": true,
   "deter_endpoint_2": "/siren2",

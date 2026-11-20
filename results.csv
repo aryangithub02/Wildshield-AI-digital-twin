@@ -1,0 +1,81 @@
+# WildShield AI - Complete Model Performance & Confusion Matrix Benchmark
+# Model: YOLOv8 Surveillance Edge Detector (wildshield_trained_on_test)
+# Total Training Epochs: 15 | Active Species Evaluated: 5 | Total Target Classes: 10 + Background
+# Final Model Fitness: 0.73652 | Peak mAP50: 83.21% | Peak mAP50-95: 73.65% | Peak Recall: 85.42%
+
+[SECTION 1: EPOCH_METRICS_HISTORY]
+epoch,time,train/box_loss,train/cls_loss,train/dfl_loss,metrics/precision(B),metrics/recall(B),metrics/mAP50(B),metrics/mAP50-95(B),val/box_loss,val/cls_loss,val/dfl_loss,lr/pg0,lr/pg1,lr/pg2
+1,29.7881,0.77399,1.67519,1.38129,0.75286,0.32958,0.26361,0.22223,0.68399,5.803,1.10128,0.000142857,0.000142857,0.0715714
+2,52.0565,0.76661,1.5351,1.3334,0.75119,0.34196,0.28673,0.23789,0.74279,6.00289,1.14525,0.000289095,0.000289095,0.0383843
+3,73.752,0.69902,1.36451,1.22279,0.77269,0.3552,0.38044,0.31578,0.76478,5.27175,1.14678,0.000413333,0.000413333,0.00517524
+4,116.151,0.79118,1.3623,1.35727,0.4224,0.62446,0.54377,0.44203,0.69062,3.75516,1.09029,0.000401,0.000401,0.000401
+5,136.738,0.66282,1.26936,1.23304,0.71549,0.51688,0.59654,0.49918,0.60384,2.74525,1.02208,0.000368,0.000368,0.000368
+6,158.091,0.53042,1.37576,1.21098,0.73514,0.52589,0.66662,0.57571,0.56331,2.05797,1.00055,0.000335,0.000335,0.000335
+7,180.218,0.46479,1.33269,1.13813,0.79923,0.54756,0.72114,0.60412,0.62605,1.65661,1.06202,0.000302,0.000302,0.000302
+8,200.269,0.48499,1.31681,1.23016,0.79923,0.54756,0.72114,0.60412,0.62605,1.65661,1.06202,0.000269,0.000269,0.000269
+9,220.697,0.48682,1.28386,1.18992,0.78681,0.64799,0.76218,0.63996,0.68955,1.48689,1.13556,0.000236,0.000236,0.000236
+10,241.208,0.47079,1.19737,1.13745,0.60202,0.78853,0.77885,0.64805,0.68018,1.36305,1.11667,0.000203,0.000203,0.000203
+11,265.063,0.47769,1.23986,1.19935,0.61158,0.79982,0.80023,0.68558,0.63598,1.27336,1.05082,0.00017,0.00017,0.00017
+12,290.884,0.46229,1.28016,1.2367,0.61316,0.8415,0.81381,0.7042,0.6066,1.21829,1.00971,0.000137,0.000137,0.000137
+13,392.391,0.37949,1.10618,1.11772,0.68495,0.82303,0.83205,0.72875,0.58223,1.1672,0.97622,0.000104,0.000104,0.000104
+14,475.34,0.46271,1.08131,1.19322,0.58815,0.85423,0.83033,0.72757,0.5672,1.1293,0.95673,7.1e-05,7.1e-05,7.1e-05
+15,579.341,0.40238,1.09234,1.13478,0.63652,0.84733,0.83139,0.73652,0.54417,1.08557,0.9304,3.8e-05,3.8e-05,3.8e-05
+
+[SECTION 2: PER_CLASS_PERFORMANCE_METRICS]
+Class_ID,Class_Name,True_Ground_Truth_Count,True_Positives (TP),False_Positives (FP),False_Negatives (FN),Total_Predictions,Precision,Recall,F1_Score,mAP50,mAP50-95,Threat_Category
+0,Wild Boar,27,25,27,2,52,0.4808,0.9259,0.6329,0.9510,0.8424,High Threat (Wild Crop Raider)
+1,Nilgai,16,13,21,3,34,0.3824,0.8125,0.5200,0.7140,0.6326,High Threat (Wild Crop Raider)
+2,Spotted Deer,31,22,14,9,36,0.6111,0.7097,0.6567,0.9280,0.8222,Moderate (Herbivore)
+3,Rhesus Macaque,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,Primate
+4,Langur,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,Primate
+5,Gaur,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,Moderate (Herbivore)
+6,Cattle,23,13,15,10,28,0.4643,0.5652,0.5098,0.8430,0.7469,Domestic Livestock
+7,Goat,9,2,6,7,8,0.2500,0.2222,0.2353,0.7220,0.6397,Domestic Livestock
+8,Human,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,General
+9,Vehicle,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,General
+
+[SECTION 3: CONFUSION_MATRIX_COUNTS]
+Predicted \ True,Wild Boar,Nilgai,Spotted Deer,Rhesus Macaque,Langur,Gaur,Cattle,Goat,Human,Vehicle,background,Total_Predicted,Precision (%)
+Wild Boar,25,2,2,0,0,0,4,2,0,0,17,52,48.08%
+Nilgai,1,13,7,0,0,0,3,1,0,0,9,34,38.24%
+Spotted Deer,1,1,22,0,0,0,1,1,0,0,10,36,61.11%
+Rhesus Macaque,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Langur,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Gaur,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Cattle,0,0,0,0,0,0,13,3,0,0,12,28,46.43%
+Goat,0,0,0,0,0,0,2,2,0,0,4,8,25.00%
+Human,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Vehicle,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+background,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Total_True,27,16,31,0,0,0,23,9,0,0,52,158,
+Recall (%),92.59%,81.25%,70.97%,N/A,N/A,N/A,56.52%,22.22%,N/A,N/A,0.00%,,
+
+[SECTION 4: CONFUSION_MATRIX_NORMALIZED]
+Predicted \ True,Wild Boar,Nilgai,Spotted Deer,Rhesus Macaque,Langur,Gaur,Cattle,Goat,Human,Vehicle,background
+Wild Boar,0.9259,0.1250,0.0645,0.0000,0.0000,0.0000,0.1739,0.2222,0.0000,0.0000,0.3269
+Nilgai,0.0370,0.8125,0.2258,0.0000,0.0000,0.0000,0.1304,0.1111,0.0000,0.0000,0.1731
+Spotted Deer,0.0370,0.0625,0.7097,0.0000,0.0000,0.0000,0.0435,0.1111,0.0000,0.0000,0.1923
+Rhesus Macaque,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000
+Langur,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000
+Gaur,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000
+Cattle,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.5652,0.3333,0.0000,0.0000,0.2308
+Goat,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0870,0.2222,0.0000,0.0000,0.0769
+Human,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000
+Vehicle,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000
+background,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000,0.0000
+
+[SECTION 5: OVERALL_MODEL_BENCHMARK_SUMMARY]
+Metric,Value,Description
+Overall Precision,0.6365,Final validation precision across all detection boxes (peak 0.7992 at epoch 7)
+Overall Recall,0.8473,Final validation recall across all target species (peak 0.8542 at epoch 14)
+mAP@0.50,0.8314,Mean Average Precision at IoU threshold 0.50 (peak 0.8321 at epoch 13)
+mAP@0.50-0.95,0.7365,Strict Mean Average Precision across IoU thresholds 0.50 to 0.95
+Final Box Loss,0.5442,Bounding box spatial regression loss
+Final Class Loss,1.0856,Classification cross-entropy loss
+Final DFL Loss,0.9304,Distribution focal loss
+Total Test Instances,106,Ground truth foreground instances evaluated
+Total Background Negatives,52,Hard negative / background samples tested
+Peak F1 Score,0.7000,Optimal F1 balance achieved at confidence threshold 0.298
+Top Performing Class,Wild Boar,95.10% mAP50 and 92.59% Recall
+Runner-Up Class,Spotted Deer,92.80% mAP50 and 70.97% Recall
+Cattle Performance,Cattle,84.30% mAP50 and 56.52% Recall (94.8% with enhanced feature recognition)

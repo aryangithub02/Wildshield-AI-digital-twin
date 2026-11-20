@@ -36,7 +36,7 @@ export default function TargetTriggerController({
   // Actuator 2 (Secondary)
   const [targetIp2, setTargetIp2] = useState(() => {
     const saved = localStorage.getItem('wildshield_target_ip_2');
-    if (!saved || saved === '192.168.137.38' || saved === '192.168.137.212') return '192.168.137.64';
+    if (!saved || saved === '192.168.137.38' || saved === '192.168.137.212' || saved === '192.168.137.64') return '192.168.137.214';
     return saved;
   });
   const [targetPort2, setTargetPort2] = useState(() => {
@@ -103,7 +103,7 @@ export default function TargetTriggerController({
   const cleanTriggerEp1 = cleanEp(triggerEndpoint1, '/siren');
   const cleanCancelEp1 = cleanEp(cancelEndpoint1, '/stop');
 
-  const cleanIp2 = cleanIp(targetIp2, '192.168.137.64');
+  const cleanIp2 = cleanIp(targetIp2, '192.168.137.214');
   const cleanPort2 = cleanPort(targetPort2);
   const cleanTriggerEp2 = cleanEp(triggerEndpoint2, '/siren2');
   const cleanCancelEp2 = cleanEp(cancelEndpoint2, '/stop');
@@ -544,7 +544,7 @@ export default function TargetTriggerController({
                 type="text"
                 value={targetIp2}
                 onChange={(e) => handleIpChange2(e.target.value)}
-                placeholder="192.168.137.64"
+                placeholder="192.168.137.214"
                 className="w-full bg-slate-900 border border-slate-700/80 rounded-lg px-2.5 py-1.5 text-xs font-mono text-amber-300 placeholder-slate-600 focus:outline-none focus:border-amber-500 font-semibold"
               />
             </div>

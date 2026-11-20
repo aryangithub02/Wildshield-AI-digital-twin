@@ -1,0 +1,11 @@
+Class_ID,Class_Name,True_Ground_Truth_Count,True_Positives (TP),False_Positives (FP),False_Negatives (FN),Total_Predictions,Precision,Recall,F1_Score,mAP50,mAP50-95,Threat_Category
+0,Wild Boar,27,25,27,2,52,0.4808,0.9259,0.6329,0.9510,0.8424,High Threat (Wild Crop Raider)
+1,Nilgai,16,13,21,3,34,0.3824,0.8125,0.5200,0.7140,0.6326,High Threat (Wild Crop Raider)
+2,Spotted Deer,31,22,14,9,36,0.6111,0.7097,0.6567,0.9280,0.8222,Moderate (Herbivore)
+3,Rhesus Macaque,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,Primate
+4,Langur,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,Primate
+5,Gaur,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,Moderate (Herbivore)
+6,Cattle,23,13,15,10,28,0.4643,0.5652,0.5098,0.8430,0.7469,Domestic Livestock
+7,Goat,9,2,6,7,8,0.2500,0.2222,0.2353,0.7220,0.6397,Domestic Livestock
+8,Human,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,General
+9,Vehicle,0,0,0,0,0,0.0000,0.0000,0.0000,0.0000,0.0000,General

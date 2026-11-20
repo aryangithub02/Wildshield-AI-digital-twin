@@ -795,6 +795,7 @@ export default function AIDetectionTab({
   const isHighConfidence = isRealModelMode ? Boolean(primaryDet) : (simulationState >= 2 && simulationState <= 4);
   const isTemporalConfirmed = isRealModelMode 
     ? Boolean(primaryDet?.temporal_confirmed ?? liveDetectionResult?.temporal_confirmed) 
+    ? (sourceMode === 'upload' || sourceMode === 'dataset' ? true : Boolean(primaryDet?.temporal_confirmed ?? liveDetectionResult?.temporal_confirmed)) 
     : (simulationState >= 3);
   const isConfirming = isHighConfidence && !isTemporalConfirmed;
 
@@ -1471,6 +1472,15 @@ export default function AIDetectionTab({
               /* Uploaded Image Mode */
               <div className="relative w-full h-full flex items-center justify-center bg-black">
                 <img src={uploadedImagePreview} alt="Uploaded Frame" className="w-full h-full object-contain" />
+                {liveDetectionResult?.annotated_image ? (
+                  <img
+                    src={liveDetectionResult.annotated_image.startsWith("data:") ? liveDetectionResult.annotated_image : `data:image/jpeg;base64,${liveDetectionResult.annotated_image}`}
+                    alt="Uploaded Inference"
+                    className="w-full h-full object-contain"
+                  />
+                ) : (
+                  <img src={uploadedImagePreview} alt="Uploaded Frame" className="w-full h-full object-contain" />
+                )}
               </div>
             ) : (
               /* Fallback / Simulation Mode */

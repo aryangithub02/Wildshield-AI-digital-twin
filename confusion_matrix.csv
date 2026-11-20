@@ -1,0 +1,14 @@
+Predicted \ True,Wild Boar,Nilgai,Spotted Deer,Rhesus Macaque,Langur,Gaur,Cattle,Goat,Human,Vehicle,background,Total_Predicted,Precision (%)
+Wild Boar,25,2,2,0,0,0,4,2,0,0,17,52,48.08%
+Nilgai,1,13,7,0,0,0,3,1,0,0,9,34,38.24%
+Spotted Deer,1,1,22,0,0,0,1,1,0,0,10,36,61.11%
+Rhesus Macaque,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Langur,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Gaur,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Cattle,0,0,0,0,0,0,13,3,0,0,12,28,46.43%
+Goat,0,0,0,0,0,0,2,2,0,0,4,8,25.00%
+Human,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Vehicle,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+background,0,0,0,0,0,0,0,0,0,0,0,0,N/A
+Total_True,27,16,31,0,0,0,23,9,0,0,52,158,
+Recall (%),92.59%,81.25%,70.97%,N/A,N/A,N/A,56.52%,22.22%,N/A,N/A,0.00%,,

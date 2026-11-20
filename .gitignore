@@ -1,4 +1,4 @@
-# Logs
+# Logs & Debug
 logs
 *.log
 npm-debug.log*
@@ -7,32 +7,57 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-node_modules
-dist
-dist-ssr
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-ssr/
 *.local
 
-# Editor directories and files
+# Editor directories and OS files
 .vscode/*
 !.vscode/extensions.json
-.idea
+.idea/
 .DS_Store
+Thumbs.db
 *.suo
 *.ntvs*
 *.njsproj
 *.sln
 *.sw?
 
-.vercel
+# Vercel & Deploy
+.vercel/
+
+# Environment Variables
 .env*
-wildshield.db
-runs/
+!.env.example
+
+# Local SQLite Database (Recreated automatically by backend on startup)
+wildshield.db*
+
+# Python Caches & Virtualenvs
 __pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+venv/
+
+# Large Datasets & Experiments
 Animals Datasets 1/
 Animals Datasets 2/
-yolo11n.pt
-
-# Ignore large raw dataset directories and caches
 WildShield-Dataset/
 Wildshield AI Workflow/
 *.cache
+runs/
+
+# Pretrained generic COCO weights (Ultralytics auto-downloads this automatically)
+yolo11n.pt
+
+# Preserve production trained model weights & benchmark artifacts
+!weights/
+!weights/best.pt
+!results.csv
+!confusion_matrix.csv
+!confusion_matrix_normalized.csv
+!per_class_metrics.csv

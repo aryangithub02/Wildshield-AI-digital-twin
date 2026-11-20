@@ -35,6 +35,6 @@ echo   - Web Dashboard:     http://localhost:5173
 echo   - Backend API:       http://localhost:8000
 echo   - OBS Live Stream:   http://localhost:8000/api/camera/stream
 echo ================================================================
-echo.
+echo.]o=
 timeout /t 1 /nobreak >nul
 start http://localhost:5173

@@ -51,7 +51,7 @@ class ESP32Service:
         self.status_endpoint: str = os.getenv("WILDSHIELD_ESP32_STATUS_ENDPOINT", "/status").strip()
 
         # Actuator 2 (Secondary Target) Configuration
-        self.ip_2: str = os.getenv("WILDSHIELD_ESP32_IP_2", "192.168.137.64").strip().strip('"').strip("'")
+        self.ip_2: str = os.getenv("WILDSHIELD_ESP32_IP_2", "192.168.137.214").strip().strip('"').strip("'")
         self.port_2: int = int(os.getenv("WILDSHIELD_ESP32_PORT_2", "80"))
         self.enabled_2: bool = os.getenv("WILDSHIELD_ESP32_ENABLED_2", "true").lower() in ("true", "1", "yes")
         self.deter_endpoint_2: str = os.getenv("WILDSHIELD_ESP32_DETER_ENDPOINT_2", "/siren2").strip()
