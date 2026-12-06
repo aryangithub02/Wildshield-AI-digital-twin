@@ -533,12 +533,12 @@ export default function App() {
         break;
       
       case STATE_ESCALATED:
-        addLog("targetConfirmedLog", "danger", { species: active.species, threat: active.threat });
+        addLog("targetConfirmedLog", "danger", { species: active?.species || "Target", threat: active?.threat || "HIGH" });
         const activeActuators = [];
-        if (active.actuators?.speaker) activeActuators.push("Predator Sound");
-        if (active.actuators?.sprinkler) activeActuators.push("Sprinkler Pump");
+        if (active?.actuators?.speaker) activeActuators.push("Predator Sound");
+        if (active?.actuators?.sprinkler) activeActuators.push("Sprinkler Pump");
         if (activeActuators.length > 0) {
-          addLog("stage1DeployLog", "deterrent", { nodeName: active.nodeName, actuators: activeActuators });
+          addLog("stage1DeployLog", "deterrent", { nodeName: active?.nodeName || "FN-1", actuators: activeActuators });
         }
         break;
       
@@ -547,15 +547,15 @@ export default function App() {
           dispatchAnimalDetectionUrl(active.species, active);
         }
         const stage2Actuators = [];
-        if (active.actuators?.siren) stage2Actuators.push("Ultrasonic Siren");
-        if (active.actuators?.floodlight) stage2Actuators.push("Floodlight 01");
+        if (active?.actuators?.siren) stage2Actuators.push("Ultrasonic Siren");
+        if (active?.actuators?.floodlight) stage2Actuators.push("Floodlight 01");
         if (stage2Actuators.length > 0) {
-          addLog("stage2DeployLog", "danger", { nodeName: active.nodeName, actuators: stage2Actuators });
+          addLog("stage2DeployLog", "danger", { nodeName: active?.nodeName || "FN-1", actuators: stage2Actuators });
         }
         break;
       
       case STATE_RESOLVED:
-        addLog("targetRepelledLog", "success", { species: active.species, nodeName: active.nodeName });
+        addLog("targetRepelledLog", "success", { species: active?.species || "Target", nodeName: active?.nodeName || "FN-1" });
         setKpi(prev => ({
           ...prev,
           intrusions: prev.intrusions + 1,

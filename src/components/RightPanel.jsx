@@ -613,11 +613,11 @@ export default function RightPanel({ simulationState, currentScenario, language 
           )}
         </div>
 
-        {hasActiveTarget ? (
+        {hasActiveTarget && activeScenario ? (
           <div className="flex gap-3">
             {/* Image / Bounding Box viewport */}
             <div className="relative w-24 h-24 bg-slate-950 rounded-lg border border-slate-900 overflow-hidden flex items-center justify-center shrink-0 crt-overlay">
-              {(activeScenario.threat === "HIGH" || activeScenario.threat === "CRITICAL" || activeScenario.threat === "MEDIUM" || activeScenario.threat === "WARNING") ? (
+              {(activeScenario?.threat === "HIGH" || activeScenario?.threat === "CRITICAL" || activeScenario?.threat === "MEDIUM" || activeScenario?.threat === "WARNING") ? (
                 <motion.div
                   initial={{ scale: 1.1, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
@@ -629,38 +629,38 @@ export default function RightPanel({ simulationState, currentScenario, language 
               {/* Animal Photo with Bounding Box Overlay */}
               <img
                 src={
-                  (activeScenario.image && (activeScenario.image.startsWith("data:") || activeScenario.image.startsWith("http")))
+                  (activeScenario?.image && (activeScenario.image.startsWith("data:") || activeScenario.image.startsWith("http")))
                     ? activeScenario.image
-                    : (activeScenario.sourceFile
+                    : (activeScenario?.sourceFile
                         ? `/sample-test-images/${activeScenario.sourceFile}`
                         : (
-                          activeScenario.species === "Elephant" ? "/christoffer-brus-7hGF4emWkXs-unsplash.jpg" :
-                          activeScenario.species === "Wild Boar" ? "/ed-van-duijn-414NZVxzc20-unsplash.jpg" :
-                          (activeScenario.species === "Cattle" || activeScenario.species === "Stray Cattle") ? "https://images.unsplash.com/photo-1570042225831-d98fa7577f1e?q=80&w=300&auto=format&fit=crop" :
-                          (activeScenario.species === "Deer" || activeScenario.species === "Spotted Deer") ? "https://images.unsplash.com/photo-1484406566174-9da000fda645?q=80&w=300&auto=format&fit=crop" :
-                          activeScenario.species === "Nilgai" ? "https://images.unsplash.com/photo-1589656966895-2f33e7653819?q=80&w=300&auto=format&fit=crop" :
-                          activeScenario.species === "Goat" ? "https://images.unsplash.com/photo-1524024973431-2ad916746881?q=80&w=300&auto=format&fit=crop" :
-                          (activeScenario.species === "Monkey" || activeScenario.species === "Rhesus Macaque" || activeScenario.species === "Langur") ? "https://images.unsplash.com/photo-1540573133985-87b6da6d54a9?q=80&w=300&auto=format&fit=crop" :
-                          activeScenario.species === "Gaur" ? "https://images.unsplash.com/photo-1553531384-cc64ac80f931?q=80&w=300&auto=format&fit=crop" :
+                          activeScenario?.species === "Elephant" ? "/christoffer-brus-7hGF4emWkXs-unsplash.jpg" :
+                          activeScenario?.species === "Wild Boar" ? "/ed-van-duijn-414NZVxzc20-unsplash.jpg" :
+                          (activeScenario?.species === "Cattle" || activeScenario?.species === "Stray Cattle") ? "https://images.unsplash.com/photo-1570042225831-d98fa7577f1e?q=80&w=300&auto=format&fit=crop" :
+                          (activeScenario?.species === "Deer" || activeScenario?.species === "Spotted Deer") ? "https://images.unsplash.com/photo-1484406566174-9da000fda645?q=80&w=300&auto=format&fit=crop" :
+                          activeScenario?.species === "Nilgai" ? "https://images.unsplash.com/photo-1589656966895-2f33e7653819?q=80&w=300&auto=format&fit=crop" :
+                          activeScenario?.species === "Goat" ? "https://images.unsplash.com/photo-1524024973431-2ad916746881?q=80&w=300&auto=format&fit=crop" :
+                          (activeScenario?.species === "Monkey" || activeScenario?.species === "Rhesus Macaque" || activeScenario?.species === "Langur") ? "https://images.unsplash.com/photo-1540573133985-87b6da6d54a9?q=80&w=300&auto=format&fit=crop" :
+                          activeScenario?.species === "Gaur" ? "https://images.unsplash.com/photo-1553531384-cc64ac80f931?q=80&w=300&auto=format&fit=crop" :
                           "/ed-van-duijn-414NZVxzc20-unsplash.jpg"
                         )
                       )
                 }
                 onError={(e) => {
                   e.target.onerror = null;
-                  if (activeScenario.sourceFile) {
+                  if (activeScenario?.sourceFile) {
                     e.target.src = `/sample-test-images/${activeScenario.sourceFile}`;
                   } else {
-                    e.target.src = activeScenario.species === "Elephant"
+                    e.target.src = activeScenario?.species === "Elephant"
                       ? "/christoffer-brus-7hGF4emWkXs-unsplash.jpg"
                       : "/ed-van-duijn-414NZVxzc20-unsplash.jpg";
                   }
                 }}
-                alt={activeScenario.species || "Wildlife Detection"}
+                alt={activeScenario?.species || "Wildlife Detection"}
                 className="w-full h-full object-cover filter brightness-[0.85] contrast-[1.1]"
               />
               <span className="absolute bottom-1 right-1 text-xs select-none z-10 filter drop-shadow">
-                {activeScenario.emoji}
+                {activeScenario?.emoji}
               </span>
             </div>
 
@@ -668,17 +668,17 @@ export default function RightPanel({ simulationState, currentScenario, language 
             <div className="flex-1 min-w-0 text-[10px] font-mono space-y-1 text-left">
               <div className="flex justify-between">
                 <span className="text-slate-500">Species:</span>
-                <span className="text-slate-200 font-sans font-bold">{getSpeciesTranslated(activeScenario.species)}</span>
+                <span className="text-slate-200 font-sans font-bold">{getSpeciesTranslated(activeScenario?.species)}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Confidence:</span>
                 <span className="text-green-500 font-bold">
-                  {activeScenario.confidenceBase ? `${activeScenario.confidenceBase}%` : (simulationState >= 1 ? `${animatedConfidence}%` : "0%")}
+                  {activeScenario?.confidenceBase ? `${activeScenario.confidenceBase}%` : (simulationState >= 1 ? `${animatedConfidence}%` : "0%")}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Camera:</span>
-                <span className="text-slate-300">{activeScenario.nodeName || `CAM-0${activeScenario.nodeId}`}</span>
+                <span className="text-slate-300">{activeScenario?.nodeName || `CAM-0${activeScenario?.nodeId || 1}`}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Distance:</span>
@@ -692,7 +692,7 @@ export default function RightPanel({ simulationState, currentScenario, language 
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-500">Timestamp:</span>
-                <span className="text-slate-400">{activeScenario.timestamp || "10:23:15 PM"}</span>
+                <span className="text-slate-400">{activeScenario?.timestamp || "10:23:15 PM"}</span>
               </div>
             </div>
           </div>

@@ -25,8 +25,10 @@ export default function AIDetectionTab({
 }) {
   const t = (key) => getTranslation(language, key);
 
+  const isMobileBrowser = typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+
   // Input source: 'v380_stream' | 'webcam' | 'dataset' | 'upload' | 'simulation'
-  const [sourceMode, setSourceMode] = useState('v380_stream');
+  const [sourceMode, setSourceMode] = useState(() => (isMobileBrowser ? 'webcam' : 'v380_stream'));
   const [backendStatus, setBackendStatus] = useState({ online: false, checking: true, info: null });
   const [apiBaseUrl, setApiBaseUrl] = useState(() => getApiBaseUrl());
   const [testImages, setTestImages] = useState([]);
@@ -175,6 +177,15 @@ export default function AIDetectionTab({
 
   // Continuous Auto-Scan Live Inference
   const [autoScanActive, setAutoScanActive] = useState(false);
+  const [cameraFacingMode, setCameraFacingMode] = useState('environment');
+  const [cameraErrorMsg, setCameraErrorMsg] = useState(null);
+  const [deviceCameraId] = useState(() => {
+    const saved = localStorage.getItem('wildshield_device_cam_id');
+    if (saved) return saved;
+    const id = `mobile-cam-${Math.random().toString(36).slice(2, 7)}`;
+    localStorage.setItem('wildshield_device_cam_id', id);
+    return id;
+  });
   const [showCameraGuide, setShowCameraGuide] = useState(false);
   const [uploadedImagePreview, setUploadedImagePreview] = useState(null);
   const [snapshotToast, setSnapshotToast] = useState(null);
@@ -184,6 +195,7 @@ export default function AIDetectionTab({
   const fileInputRef = useRef(null);
   const autoScanIntervalRef = useRef(null);
   const ptzTimeoutRef = useRef(null);
+  const isInferringRef = useRef(false);
 
   // Fallback scenario for simulation demo mode only
   const activeScenario = currentScenario || {
@@ -332,6 +344,10 @@ export default function AIDetectionTab({
     checkDroidCamIpStatus();
     fetchBackendDevices();
 
+    if (isMobileBrowser && navigator.mediaDevices?.getUserMedia) {
+      startWebcam(null, 'environment');
+    }
+
     if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) {
       navigator.mediaDevices.addEventListener('devicechange', enumerateCameraDevices);
       return () => {
@@ -408,8 +424,8 @@ export default function AIDetectionTab({
     };
   }, []);
 
-  // Start / Switch Webcam Stream with specific device ID
-  const startWebcam = async (targetDeviceId = selectedCameraId) => {
+  // Start / Switch Device Camera Stream (Mobile rear/front camera or Desktop WebCam)
+  const startWebcam = async (targetDeviceId = selectedCameraId, preferredFacing = cameraFacingMode) => {
     if (streamRef.current) {
       streamRef.current.getTracks().forEach(track => track.stop());
       streamRef.current = null;
@@ -421,10 +437,18 @@ export default function AIDetectionTab({
     }
 
     setLiveDetectionResult(null);
+    setCameraErrorMsg(null);
     setSourceMode('webcam');
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraErrorMsg("Camera API unavailable. On mobile, open via HTTPS (ngrok/Vercel) to enable camera access.");
+      setWebcamActive(false);
+      return;
+    }
 
     try {
       let constraints = {
+        audio: false,
         video: {
           width: { ideal: 1280 },
           height: { ideal: 720 }
@@ -433,22 +457,24 @@ export default function AIDetectionTab({
 
       if (targetDeviceId) {
         constraints.video.deviceId = { exact: targetDeviceId };
+      } else {
+        constraints.video.facingMode = { ideal: preferredFacing || 'environment' };
       }
 
       let stream;
       try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
       } catch (exactErr) {
-        if (targetDeviceId) {
-          constraints.video.deviceId = { ideal: targetDeviceId };
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
-        } else {
-          throw exactErr;
-        }
+        // Fallback without exact deviceId / facingMode constraints
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: false,
+          video: { facingMode: preferredFacing || 'environment' }
+        }).catch(() => navigator.mediaDevices.getUserMedia({ audio: false, video: true }));
       }
 
       streamRef.current = stream;
       setWebcamActive(true);
+      setAutoScanActive(true);
 
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -461,7 +487,7 @@ export default function AIDetectionTab({
 
       await enumerateCameraDevices();
       const activeTrack = stream.getVideoTracks()[0];
-      const activeLabel = activeTrack?.label || "Live Camera";
+      const activeLabel = activeTrack?.label || (preferredFacing === 'user' ? "Mobile Front Camera" : "Mobile / Device Camera");
       setActiveCameraLabel(activeLabel);
       setIsDroidCamDevice(/droidcam|droid|android|phone/i.test(activeLabel));
 
@@ -472,7 +498,7 @@ export default function AIDetectionTab({
       }
     } catch (err) {
       console.error("Camera access failed:", err);
-      alert(`Unable to access camera device: ${err.message}\nIf using DroidCam, ensure the DroidCam app & client are connected.`);
+      setCameraErrorMsg(`Camera permission needed (${err.message}). Tap "Start Mobile / Web Camera" below.`);
       setWebcamActive(false);
     }
   };
@@ -489,13 +515,23 @@ export default function AIDetectionTab({
     }
     setWebcamActive(false);
     setAutoScanActive(false);
+    fetch(`${apiBaseUrl}/api/device-camera/stop?device_id=${encodeURIComponent(deviceCameraId)}`, {
+      method: "POST"
+    }).catch(() => {});
+  };
+
+  const flipCameraFacing = () => {
+    const nextFacing = cameraFacingMode === 'environment' ? 'user' : 'environment';
+    setCameraFacingMode(nextFacing);
+    setSelectedCameraId("");
+    startWebcam(null, nextFacing);
   };
 
   const toggleWebcam = () => {
     if (webcamActive) {
       stopWebcam();
     } else {
-      startWebcam(selectedCameraId);
+      startWebcam(isMobileBrowser ? null : selectedCameraId, cameraFacingMode);
     }
   };
 
@@ -519,7 +555,13 @@ export default function AIDetectionTab({
 
   const checkBackendAndFetchImages = async () => {
     setBackendStatus(prev => ({ ...prev, checking: true }));
-    const candidateBases = Array.from(new Set([apiBaseUrl, "", "http://127.0.0.1:8000", "http://localhost:8000"])).filter(b => b !== null && b !== undefined);
+    const isHttpsPage = typeof window !== 'undefined' && window.location.protocol === 'https:';
+    const rawCandidates = isHttpsPage
+      ? [apiBaseUrl, ""]
+      : [apiBaseUrl, "", "http://127.0.0.1:8000", "http://localhost:8000"];
+    const candidateBases = Array.from(new Set(rawCandidates)).filter(
+      b => b !== null && b !== undefined && !(isHttpsPage && b.startsWith("http://"))
+    );
 
     let foundBase = null;
     let foundData = null;
@@ -656,48 +698,60 @@ export default function AIDetectionTab({
     reader.readAsDataURL(file);
   };
 
-  const captureWebcamFrame = async () => {
-    if (!videoRef.current || !webcamActive || isInferring) return;
+  const captureWebcamFrame = useCallback(async () => {
+    if (!videoRef.current || !webcamActive || isInferringRef.current) return;
+    if (videoRef.current.readyState < 2) return;
     try {
+      const vw = videoRef.current.videoWidth || 640;
+      const vh = videoRef.current.videoHeight || 480;
+      const maxW = 640;
+      const scale = vw > maxW ? maxW / vw : 1;
       const canvas = document.createElement("canvas");
-      canvas.width = videoRef.current.videoWidth || 1280;
-      canvas.height = videoRef.current.videoHeight || 720;
+      canvas.width = Math.round(vw * scale);
+      canvas.height = Math.round(vh * scale);
       const ctx = canvas.getContext("2d");
       ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-      const base64Data = canvas.toDataURL("image/jpeg", 0.85);
+      const base64Data = canvas.toDataURL("image/jpeg", 0.78);
 
+      isInferringRef.current = true;
       setIsInferring(true);
 
-      const res = await fetch(`${apiBaseUrl}/api/detect-frame`, {
+      const res = await fetch(`${apiBaseUrl}/api/device-camera/frame`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           image: base64Data,
-          conf: confidenceThreshold,
-          node_id: selectedNodeId
+          device_id: deviceCameraId,
+          conf: 0.45,
+          node_id: selectedNodeId,
+          include_annotated: false
         })
       });
 
       if (res.ok) {
         const data = await res.json();
         setLiveDetectionResult(data);
-        fetchRecentEvents();
-        if (onLiveDetection) {
-          onLiveDetection(data);
+        if ((data.detection_count ?? 0) > 0) {
+          fetchRecentEvents();
+          if (onLiveDetection) {
+            onLiveDetection(data);
+          }
         }
       }
     } catch (err) {
-      console.error("Camera frame inference failed:", err);
+      console.error("Device camera stream frame inference failed:", err);
     } finally {
+      isInferringRef.current = false;
       setIsInferring(false);
     }
-  };
+  }, [webcamActive, apiBaseUrl, deviceCameraId, selectedNodeId, onLiveDetection]);
 
   useEffect(() => {
-    if (autoScanActive && webcamActive) {
+    if (autoScanActive && webcamActive && sourceMode === 'webcam') {
+      captureWebcamFrame();
       autoScanIntervalRef.current = setInterval(() => {
         captureWebcamFrame();
-      }, 1600);
+      }, 900);
     } else {
       if (autoScanIntervalRef.current) {
         clearInterval(autoScanIntervalRef.current);
@@ -711,7 +765,7 @@ export default function AIDetectionTab({
         autoScanIntervalRef.current = null;
       }
     };
-  }, [autoScanActive, webcamActive, confidenceThreshold, selectedNodeId]);
+  }, [autoScanActive, webcamActive, sourceMode, captureWebcamFrame]);
 
   const handleTestResponseTrigger = async (actuators) => {
     if (!liveDetectionResult?.primary_detection && sourceMode !== 'simulation') return;
@@ -882,14 +936,15 @@ export default function AIDetectionTab({
   // Real detection states & 75% Confidence Floor
   const isRealModelMode = sourceMode === 'v380_stream' || sourceMode === 'dataset' || sourceMode === 'upload' || sourceMode === 'webcam' || Boolean(liveDetectionResult?.primary_detection);
   
-  // USER REQUIREMENT: Show confidence over 75% — filter out any candidate under 75%
+  // Confidence floor: 75% for V380/dataset/upload, 45% for live mobile/device camera object detection
+  const minConfGate = sourceMode === 'webcam' ? 45 : 75;
   const candidateDet = isRealModelMode ? liveDetectionResult?.primary_detection : null;
   const candidateConf = candidateDet 
     ? Number(candidateDet.confidence_pct ?? (candidateDet.confidence !== undefined ? candidateDet.confidence * 100 : 0)) 
     : 0;
 
-  // primaryDet is ONLY considered when confidence >= 75%
-  const primaryDet = (candidateDet && candidateConf >= 75) ? candidateDet : null;
+  // primaryDet is ONLY considered when confidence >= active gate
+  const primaryDet = (candidateDet && candidateConf >= minConfGate) ? candidateDet : null;
 
   // Confidence calculation for confident detections (>= 75%)
   const rawConf = primaryDet 
@@ -925,16 +980,16 @@ export default function AIDetectionTab({
 
   const meta = rawCandidateSpecies ? getSpeciesMetadataByName(rawCandidateSpecies) : null;
   
-  // When no target over 75%, display "SCANNING (CONFIDENCE >= 75%)"
+  // When no target over gate, display "SCANNING (CONFIDENCE >= ...%)"
   const displaySpecies = primaryDet 
     ? (primaryDet.raw_class || primaryDet.class) 
-    : (sourceMode === 'simulation' ? activeScenario.species : "SCANNING (CONFIDENCE >= 75%)");
+    : (sourceMode === 'simulation' ? activeScenario.species : `SCANNING (CONFIDENCE >= ${minConfGate}%)`);
 
   const displayCode = primaryDet 
     ? primaryDet.code 
     : (meta ? meta.code : (hasConfidentTarget ? "WS-SEC-HM" : "WS-SCAN-00"));
 
-  const displayConfidence = rawConf >= 75 ? rawConf.toFixed(1) : "0.0";
+  const displayConfidence = rawConf >= minConfGate ? rawConf.toFixed(1) : "0.0";
 
   // Suppress threat decision & deterrent if confirming or scanning
   const displayThreat = (!hasConfidentTarget) 
@@ -1044,9 +1099,13 @@ export default function AIDetectionTab({
     }
   };
 
-  // Live video stream URL: Directly from http://localhost:8080/mjpeg when feedSourceType is 'direct'
+  // Live video stream URL: Directly from http://localhost:8080/mjpeg when feedSourceType is 'direct' (local HTTP only)
+  const isHttpsOrigin = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const safeDirectFeed = (isHttpsOrigin && directFeedUrl.startsWith('http://'))
+    ? `${apiBaseUrl || ''}/api/camera/stream?mode=${v380StreamMode}&t=${v380StreamKey}`
+    : `${directFeedUrl}${directFeedUrl.includes('?') ? '&' : '?'}t=${v380StreamKey}`;
   const streamSrcUrl = feedSourceType === 'direct'
-    ? `${directFeedUrl}${directFeedUrl.includes('?') ? '&' : '?'}t=${v380StreamKey}`
+    ? safeDirectFeed
     : `${apiBaseUrl || ''}/api/camera/stream?mode=${v380StreamMode}&t=${v380StreamKey}`;
 
   return (
@@ -1196,7 +1255,7 @@ export default function AIDetectionTab({
 
           {/* Browser Webcam Device Dropdown */}
           {sourceMode === 'webcam' && (
-            <div className="flex items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono">
+            <div className="flex flex-wrap items-center gap-1.5 bg-slate-900/90 border border-slate-800 rounded-lg px-2 py-1 text-[11px] font-mono">
               <span className="text-slate-400 flex items-center gap-1 font-bold">
                 <Camera className="h-3 w-3 text-blue-400" />
                 <span className="hidden sm:inline">CAM:</span>
@@ -1204,7 +1263,7 @@ export default function AIDetectionTab({
               <select
                 value={selectedCameraId}
                 onChange={(e) => handleCameraChange(e.target.value)}
-                className="bg-black text-blue-300 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono focus:outline-none focus:border-blue-500 cursor-pointer max-w-[200px] truncate"
+                className="bg-black text-blue-300 border border-slate-700 rounded px-2 py-0.5 text-xs font-mono focus:outline-none focus:border-blue-500 cursor-pointer max-w-[160px] truncate"
               >
                 {availableCameras.map((cam) => (
                   <option key={cam.deviceId} value={cam.deviceId}>
@@ -1212,6 +1271,22 @@ export default function AIDetectionTab({
                   </option>
                 ))}
               </select>
+              <button
+                onClick={flipCameraFacing}
+                title="Switch Front / Rear Camera"
+                className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-700 flex items-center gap-1"
+              >
+                <SwitchCamera className="h-3 w-3" />
+                <span>{cameraFacingMode === 'environment' ? 'REAR' : 'FRONT'}</span>
+              </button>
+              <button
+                onClick={() => setAutoScanActive(prev => !prev)}
+                className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                  autoScanActive ? 'bg-blue-500/20 text-blue-300 border-blue-500/40' : 'bg-slate-800 text-slate-400 border-slate-700'
+                }`}
+              >
+                {autoScanActive ? 'AI SCAN ON' : 'AI SCAN OFF'}
+              </button>
               <button
                 onClick={toggleWebcam}
                 className={`px-2 py-0.5 rounded text-[10px] font-bold ${
@@ -1510,20 +1585,25 @@ export default function AIDetectionTab({
                   <div className="text-center space-y-2 text-slate-500 p-8 z-10">
                     <VideoOff className="h-10 w-10 text-slate-600 mx-auto animate-pulse" />
                     <p className="text-xs font-bold text-slate-400 uppercase tracking-wide">
-                      Camera Stream Off
+                      Mobile / Device Camera Off
                     </p>
+                    {cameraErrorMsg && (
+                      <p className="text-[11px] text-amber-400 font-mono max-w-xs mx-auto">
+                        {cameraErrorMsg}
+                      </p>
+                    )}
                     <button
                       onClick={toggleWebcam}
-                      className="px-4 py-1.5 rounded-lg bg-blue-500 hover:bg-blue-400 text-slate-950 text-xs font-mono font-bold shadow-lg"
+                      className="px-4 py-2 rounded-lg bg-blue-500 hover:bg-blue-400 text-slate-950 text-xs font-mono font-bold shadow-lg"
                     >
-                      Start DroidCam / WebCam
+                      Start Mobile / Web Camera
                     </button>
                   </div>
                 )}
-                {/* Bounding Boxes for WebCam (Only show confidence over 75%) */}
+                {/* Bounding Boxes for Mobile / WebCam */}
                 {webcamActive && liveDetectionResult?.detections?.filter(det => {
                   const detConf = Number(det.confidence_pct ?? (det.confidence ? det.confidence * 100 : 0));
-                  return detConf >= 75;
+                  return detConf >= minConfGate;
                 }).map((det, idx) => {
                   const detConf = Number(det.confidence_pct ?? (det.confidence ? det.confidence * 100 : 0));
                   const isDetConfirmed = det.temporal_confirmed ?? isTemporalConfirmed;
@@ -1953,10 +2033,10 @@ export default function AIDetectionTab({
                     {displayConfidence}%
                   </span>
                   <span className="text-[8px] font-mono uppercase tracking-wider block mt-1">
-                    {Number(displayConfidence) >= 75 ? (
-                      <span className="text-emerald-400 font-bold">✓ Met &ge; 75%</span>
+                    {Number(displayConfidence) >= minConfGate ? (
+                      <span className="text-emerald-400 font-bold">✓ Met &ge; {minConfGate}%</span>
                     ) : (
-                      <span className="text-amber-400 font-bold">&lt; 75% Gate</span>
+                      <span className="text-amber-400 font-bold">&lt; {minConfGate}% Gate</span>
                     )}
                   </span>
                 </div>

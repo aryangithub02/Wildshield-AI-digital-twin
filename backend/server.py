@@ -948,7 +948,8 @@ def process_pil_inference(
     conf_thresh: float = 0.25,
     node_id: int = 1,
     source: str = "LIVE",
-    filename: Optional[str] = None
+    filename: Optional[str] = None,
+    include_annotated_b64: bool = True,
 ) -> Dict[str, Any]:
     """
     Central unified pipeline:
@@ -1003,18 +1004,22 @@ def process_pil_inference(
         det_obj["status"] = "CONFIRMED"
         raw_detections.append(det_obj)
     else:
-        # Standard High-Precision Base Detection (COCO 0: Human, 19: Cow/Cattle, 16: Dog)
+        # Standard High-Precision Base Detection (COCO 0: Human, 19: Cow/Cattle, 16: Dog; all COCO objects for DEVICE_CAMERA)
         cattle_boxes = []
         if BASE_PERSON_MODEL is not None:
             try:
-                # 0: person, 16: dog, 19: cow (COCO pretrained classes, confidence floor 75%)
-                p_results = BASE_PERSON_MODEL.predict(pil_img, conf=0.75, classes=[0, 16, 19], verbose=False)
+                is_device_cam = (source == "DEVICE_CAMERA")
+                base_conf = max(0.35, min(float(conf_thresh), 0.75)) if is_device_cam else 0.75
+                coco_classes = None if is_device_cam else [0, 16, 19]
+                p_results = BASE_PERSON_MODEL.predict(pil_img, conf=base_conf, classes=coco_classes, verbose=False)
                 if p_results and len(p_results) > 0:
+                    coco_names = getattr(BASE_PERSON_MODEL, "names", {}) or {}
                     for j, pb in enumerate(p_results[0].boxes):
                         p_cls = int(pb.cls[0].item())
                         p_conf = float(pb.conf[0].item())
                         p_xyxy = pb.xyxy[0].tolist()
 
+                        is_general_object = False
                         if p_cls == 0:
                             species_name = "Human"
                             person_boxes.append(p_xyxy)
@@ -1026,6 +1031,15 @@ def process_pil_inference(
                         elif p_cls == 16:
                             species_name = "Dog"
                             prefix = "DG"
+                        elif is_device_cam:
+                            raw_coco = str(coco_names.get(p_cls, f"Object_{p_cls}"))
+                            if p_cls in (2, 3, 5, 7):
+                                species_name = "Vehicle"
+                                prefix = "VE"
+                            else:
+                                species_name = raw_coco.replace("_", " ").title()
+                                prefix = "OB"
+                                is_general_object = True
                         else:
                             continue
 
@@ -1047,6 +1061,16 @@ def process_pil_inference(
                             img_width=img_width,
                             img_height=img_height
                         )
+                        if is_general_object:
+                            p_det_obj["domain"] = "Object"
+                            p_det_obj["code"] = f"WS-OBJ-{p_cls:02d}"
+                            p_det_obj["emoji"] = "📦"
+                            p_det_obj["threat"] = "LOW"
+                            p_det_obj["risk_level"] = "LOW"
+                            p_det_obj["intrusion"] = False
+                            p_det_obj["actuators"] = {"siren": False, "floodlight": False, "speaker": False, "predator_speaker": False, "sprinkler": False}
+                            p_det_obj["responses"] = ["Object Logged"]
+                            p_det_obj["is_general_object"] = True
                         raw_detections.append(p_det_obj)
             except Exception as p_err:
                 pass
@@ -1162,11 +1186,10 @@ def process_pil_inference(
                 )
                 raw_detections.append(det_obj)
 
-        infer_time_ms = round((time.time() - start_time) * 1000, 1)
+    infer_time_ms = round((time.time() - start_time) * 1000, 1)
 
-    # 2. Strict 75% Confidence Filter
-    # Only detections over 75% are accepted and displayed
-    CONF_FLOOR = 0.75
+    # 2. Confidence Filter (75% floor for V380/standard, configurable >=35% for DEVICE_CAMERA)
+    CONF_FLOOR = max(0.35, min(float(conf_thresh), 0.75)) if source == "DEVICE_CAMERA" else 0.75
 
     processed_detections = []
     for d in raw_detections:
@@ -1177,8 +1200,8 @@ def process_pil_inference(
         d["confidence_pct"] = conf_pct
         d["confidence_threshold"] = CONF_FLOOR
 
-        # USER REQUIREMENT: Show confidence over 75% (filter out < 75%)
-        if conf < 0.75:
+        # Filter below active confidence floor
+        if conf < CONF_FLOOR:
             continue
 
         d["is_accepted"] = True
@@ -1203,13 +1226,23 @@ def process_pil_inference(
 
     if accepted_detections:
         primary_detection = accepted_detections[0]
-        # Evaluate Geofence & AI Threat Decision using existing taxonomy & logic
-        eval_result = evaluate_decision(
-            species=primary_detection["raw_class"],
-            confidence=primary_detection["confidence"],
-            inside_geofence=True,
-            zone=node_name
-        )
+        if primary_detection.get("is_general_object"):
+            eval_result = {
+                "threat_level": "LOW",
+                "threat_reason": f"Object '{primary_detection['raw_class']}' detected via device camera ({primary_detection['confidence_pct']}%).",
+                "action": "Object Logged (No Deterrent)",
+                "actuators": {"siren": False, "floodlight": False, "speaker": False, "sprinkler": False},
+                "is_intrusion": False,
+                "behaviour": {"activity": f"Detected {primary_detection['raw_class']}", "possible_damage": "None", "risk_score": 10}
+            }
+        else:
+            # Evaluate Geofence & AI Threat Decision using existing taxonomy & logic
+            eval_result = evaluate_decision(
+                species=primary_detection["raw_class"],
+                confidence=primary_detection["confidence"],
+                inside_geofence=True,
+                zone=node_name
+            )
         detection_status = "CONFIRMED" if source != "V380_LIVE" else "HIGH CONFIDENCE"
     elif unaccepted_detections:
         primary_detection = unaccepted_detections[0]
@@ -1235,50 +1268,49 @@ def process_pil_inference(
         }
         detection_status = "NO DETECTION"
 
-    # 3. Render Annotated Image
-    draw_img = pil_img.copy()
-    draw = ImageDraw.Draw(draw_img)
-    try:
-        font = ImageFont.truetype("arial.ttf", 18)
-    except Exception:
-        font = ImageFont.load_default()
+    annotated_b64 = ""
+    if include_annotated_b64:
+        # 3. Render Annotated Image
+        draw_img = pil_img.copy()
+        draw = ImageDraw.Draw(draw_img)
+        try:
+            font = ImageFont.truetype("arial.ttf", 18)
+        except Exception:
+            font = ImageFont.load_default()
 
-    for det_obj in detections:
-        xyxy = det_obj["bbox"]
-        conf = det_obj.get("confidence", 0.0)
-        conf_pct = det_obj.get("confidence_pct", round(conf * 100, 1))
-        raw_cls = det_obj.get("raw_class", det_obj.get("class", "Target"))
+        for det_obj in detections:
+            xyxy = det_obj["bbox"]
+            conf = det_obj.get("confidence", 0.0)
+            conf_pct = det_obj.get("confidence_pct", round(conf * 100, 1))
+            raw_cls = det_obj.get("raw_class", det_obj.get("class", "Target"))
 
-        if conf < CONF_FLOOR:
-            # Below 75%: Amber box and explicit UNKNOWN/UNCERTAIN label
-            color = "#f59e0b"
-            label_text = f"UNKNOWN/UNCERTAIN ({raw_cls}) {conf_pct}% [LOW CONFIDENCE < 75%]"
-        else:
-            # 75% or higher: Red if intrusion/threat, Green if safe
-            # 75% or higher: Red if intrusion/threat, Green if safe (Cattle is safe/domestic)
-            color = "#ef4444" if eval_result.get("is_intrusion") else "#22c55e"
-            label_text = f"{raw_cls} {conf_pct}% [CONFIRMED]"
+            if conf < CONF_FLOOR:
+                color = "#f59e0b"
+                label_text = f"UNKNOWN/UNCERTAIN ({raw_cls}) {conf_pct}% [LOW CONFIDENCE < {int(CONF_FLOOR*100)}%]"
+            else:
+                color = "#ef4444" if eval_result.get("is_intrusion") else "#22c55e"
+                label_text = f"{raw_cls} {conf_pct}% [CONFIRMED]"
 
-        draw.rectangle(xyxy, outline=color, width=4)
-        bbox_text = draw.textbbox((xyxy[0], xyxy[1]), label_text, font=font)
-        text_w = bbox_text[2] - bbox_text[0]
-        text_h = bbox_text[3] - bbox_text[1]
+            draw.rectangle(xyxy, outline=color, width=4)
+            bbox_text = draw.textbbox((xyxy[0], xyxy[1]), label_text, font=font)
+            text_w = bbox_text[2] - bbox_text[0]
+            text_h = bbox_text[3] - bbox_text[1]
 
-        if xyxy[1] > text_h + 10:
-            header_y1 = xyxy[1] - text_h - 8
-            header_y2 = xyxy[1]
-            text_y = header_y1 + 4
-        else:
-            header_y1 = xyxy[1]
-            header_y2 = xyxy[1] + text_h + 8
-            text_y = header_y1 + 4
+            if xyxy[1] > text_h + 10:
+                header_y1 = xyxy[1] - text_h - 8
+                header_y2 = xyxy[1]
+                text_y = header_y1 + 4
+            else:
+                header_y1 = xyxy[1]
+                header_y2 = xyxy[1] + text_h + 8
+                text_y = header_y1 + 4
 
-        draw.rectangle([xyxy[0], header_y1, xyxy[0] + text_w + 12, header_y2], fill=color)
-        draw.text((xyxy[0] + 6, text_y), label_text, fill="#ffffff", font=font)
+            draw.rectangle([xyxy[0], header_y1, xyxy[0] + text_w + 12, header_y2], fill=color)
+            draw.text((xyxy[0] + 6, text_y), label_text, fill="#ffffff", font=font)
 
-    buffered = io.BytesIO()
-    draw_img.save(buffered, format="JPEG", quality=85)
-    annotated_b64 = f"data:image/jpeg;base64,{base64.b64encode(buffered.getvalue()).decode('utf-8')}"
+        buffered = io.BytesIO()
+        draw_img.save(buffered, format="JPEG", quality=85)
+        annotated_b64 = f"data:image/jpeg;base64,{base64.b64encode(buffered.getvalue()).decode('utf-8')}"
 
     now_iso = datetime.utcnow().isoformat()
     time_fmt = datetime.now().strftime("%I:%M:%S %p")
@@ -1330,23 +1362,46 @@ def process_pil_inference(
         "annotated_image": annotated_b64
     }
 
-    # 5. Persist to PostgreSQL Database (Throttled for high-frequency live stream)
-    _persist_and_dispatch_event(
-        response_payload=response_payload,
-        detections=detections,
-        primary_detection=primary_detection,
-        eval_result=eval_result,
-        event_id=event_id,
-        intrusion_id=intrusion_id,
-        camera_id=camera_id,
-        node_name=node_name,
-        infer_time_ms=infer_time_ms,
-        source=source,
-        annotated_b64=annotated_b64,
-        now_iso=now_iso,
-        time_fmt=time_fmt,
-        trigger_deterrent=True,
-    )
+    # 5. Persist to PostgreSQL Database (Throttled for high-frequency live streams)
+    if source == "DEVICE_CAMERA":
+        if detections:
+            threading.Thread(
+                target=_persist_and_dispatch_event,
+                kwargs={
+                    "response_payload": response_payload,
+                    "detections": detections,
+                    "primary_detection": primary_detection,
+                    "eval_result": eval_result,
+                    "event_id": event_id,
+                    "intrusion_id": intrusion_id,
+                    "camera_id": camera_id,
+                    "node_name": node_name,
+                    "infer_time_ms": infer_time_ms,
+                    "source": source,
+                    "annotated_b64": annotated_b64,
+                    "now_iso": now_iso,
+                    "time_fmt": time_fmt,
+                    "trigger_deterrent": not bool(primary_detection and primary_detection.get("is_general_object")),
+                },
+                daemon=True,
+            ).start()
+    else:
+        _persist_and_dispatch_event(
+            response_payload=response_payload,
+            detections=detections,
+            primary_detection=primary_detection,
+            eval_result=eval_result,
+            event_id=event_id,
+            intrusion_id=intrusion_id,
+            camera_id=camera_id,
+            node_name=node_name,
+            infer_time_ms=infer_time_ms,
+            source=source,
+            annotated_b64=annotated_b64,
+            now_iso=now_iso,
+            time_fmt=time_fmt,
+            trigger_deterrent=True,
+        )
 
     return response_payload
 
@@ -1370,7 +1425,7 @@ def _persist_and_dispatch_event(
     """Persist detection event to local/Supabase DB and dispatch hardware/WS notifications."""
     global LAST_DB_PERSIST_TIME
     should_persist = bool(detections)
-    if source == "V380_LIVE":
+    if source in ("V380_LIVE", "DEVICE_CAMERA"):
         now_t = time.time()
         if now_t - LAST_DB_PERSIST_TIME < 3.0:
             should_persist = False
@@ -1699,6 +1754,273 @@ async def detect_frame(payload: Base64DetectRequest):
         raise HTTPException(status_code=400, detail=f"Failed to decode base64 image: {e}")
 
     return process_pil_inference(pil_img, conf_thresh=payload.conf or 0.25, node_id=payload.node_id or 1, source="LIVE")
+
+
+# ==========================================
+# 4a. Mobile / Client Device Camera Stream API
+# ==========================================
+
+DEVICE_CAMERA_LOCK = threading.Lock()
+DEVICE_CAMERA_SESSIONS: Dict[str, Dict[str, Any]] = {}
+
+
+class DeviceCameraFrameRequest(BaseModel):
+    image: str
+    device_id: str = "mobile-cam"
+    conf: Optional[float] = 0.45
+    node_id: Optional[int] = 1
+    include_annotated: bool = False
+
+
+def _render_device_camera_jpeg(
+    pil_img: Image.Image,
+    detections: List[Dict[str, Any]],
+    max_threat: str,
+    device_id: str,
+) -> Tuple[bytes, bytes]:
+    """Encode raw JPEG and annotated BGR JPEG (with bounding boxes + HUD) for MJPEG streaming."""
+    rgb = np.array(pil_img.convert("RGB"))
+    raw_bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    ok_raw, raw_buf = cv2.imencode(".jpg", raw_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    raw_bytes = raw_buf.tobytes() if ok_raw else b""
+
+    ann_bgr = raw_bgr.copy()
+    h, w = ann_bgr.shape[:2]
+    for det in detections:
+        bx = det.get("bbox", [])
+        if len(bx) != 4:
+            continue
+        x1, y1, x2, y2 = max(0, int(bx[0])), max(0, int(bx[1])), min(w - 1, int(bx[2])), min(h - 1, int(bx[3]))
+        cls_name = det.get("raw_class") or det.get("class", "Object")
+        pct = det.get("confidence_pct", 0)
+        is_intr = bool(det.get("intrusion", False))
+        color = (0, 0, 220) if is_intr else (0, 220, 120)
+        cv2.rectangle(ann_bgr, (x1, y1), (x2, y2), color, 2)
+        lbl = f" {cls_name} {pct}% "
+        (tw, th), baseline = cv2.getTextSize(lbl, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)
+        by1 = max(0, y1 - th - baseline - 6)
+        cv2.rectangle(ann_bgr, (x1, by1), (x1 + tw + 4, y1), color, -1)
+        cv2.putText(ann_bgr, lbl, (x1 + 2, y1 - baseline - 2), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1, cv2.LINE_AA)
+
+    cv2.rectangle(ann_bgr, (0, 0), (w, 28), (10, 15, 30), -1)
+    cv2.putText(ann_bgr, f"DEVICE CAM [{device_id}] | THREAT: {max_threat}", (10, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (0, 230, 118), 1, cv2.LINE_AA)
+    ok_ann, ann_buf = cv2.imencode(".jpg", ann_bgr, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+    ann_bytes = ann_buf.tobytes() if ok_ann else raw_bytes
+    return raw_bytes, ann_bytes
+
+
+def _process_and_store_device_frame(
+    img_bytes: bytes,
+    device_id: str = "mobile-cam",
+    conf: float = 0.45,
+    node_id: int = 1,
+    include_annotated: bool = False,
+) -> Dict[str, Any]:
+    """Decode client camera frame, run YOLO object detection, update stream buffer, and return JSON."""
+    pil_img = Image.open(io.BytesIO(img_bytes)).convert("RGB")
+    result = process_pil_inference(
+        pil_img,
+        conf_thresh=conf,
+        node_id=node_id,
+        source="DEVICE_CAMERA",
+        include_annotated_b64=include_annotated,
+    )
+    raw_jpeg, ann_jpeg = _render_device_camera_jpeg(
+        pil_img,
+        result.get("detections", []),
+        result.get("max_threat", "NORMAL"),
+        device_id,
+    )
+    now = time.time()
+    w, h = pil_img.size
+    with DEVICE_CAMERA_LOCK:
+        prev = DEVICE_CAMERA_SESSIONS.get(device_id, {})
+        prev_ts = prev.get("last_seen", now)
+        dt = max(0.05, now - prev_ts)
+        inst_fps = round(min(30.0, 1.0 / dt), 1) if prev else 0.0
+        DEVICE_CAMERA_SESSIONS[device_id] = {
+            "device_id": device_id,
+            "raw_jpeg": raw_jpeg,
+            "annotated_jpeg": ann_jpeg,
+            "width": w,
+            "height": h,
+            "resolution": f"{w}x{h}",
+            "frame_count": int(prev.get("frame_count", 0)) + 1,
+            "fps": inst_fps,
+            "last_seen": now,
+            "latest_detection": result,
+        }
+
+    result["device_id"] = device_id
+    result["stream_url"] = f"/api/device-camera/stream?device_id={device_id}"
+    return result
+
+
+@app.post("/api/device-camera/frame")
+async def ingest_device_camera_frame(payload: DeviceCameraFrameRequest):
+    """Ingest a live base64 frame from a mobile/browser camera and return object detections."""
+    try:
+        _, encoded = payload.image.split(",", 1) if "," in payload.image else ("", payload.image)
+        img_bytes = base64.b64decode(encoded)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid base64 camera frame: {e}")
+
+    try:
+        return _process_and_store_device_frame(
+            img_bytes=img_bytes,
+            device_id=payload.device_id or "mobile-cam",
+            conf=payload.conf if payload.conf is not None else 0.45,
+            node_id=payload.node_id or 1,
+            include_annotated=payload.include_annotated,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to process device camera frame: {e}")
+
+
+@app.post("/api/device-camera/frame-upload")
+async def ingest_device_camera_upload(
+    file: UploadFile = File(...),
+    device_id: str = Form("mobile-cam"),
+    conf: float = Form(0.45),
+    node_id: int = Form(1),
+    include_annotated: bool = Form(False),
+):
+    """Ingest a multipart JPEG/PNG frame from a mobile camera or native app and return detections."""
+    img_bytes = await file.read()
+    try:
+        return _process_and_store_device_frame(
+            img_bytes=img_bytes,
+            device_id=device_id or "mobile-cam",
+            conf=conf,
+            node_id=node_id,
+            include_annotated=include_annotated,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to process uploaded device frame: {e}")
+
+
+def _generate_device_camera_mjpeg(device_id: str, mode: str):
+    """Stream latest mobile/device camera frames as multipart MJPEG."""
+    while True:
+        with DEVICE_CAMERA_LOCK:
+            sess = DEVICE_CAMERA_SESSIONS.get(device_id)
+            if sess is None and DEVICE_CAMERA_SESSIONS:
+                sess = next(iter(DEVICE_CAMERA_SESSIONS.values()))
+            jpg = None
+            if sess:
+                jpg = sess.get("raw_jpeg") if mode == "raw" else sess.get("annotated_jpeg")
+
+        if not jpg:
+            standby = np.zeros((360, 640, 3), dtype=np.uint8)
+            cv2.putText(standby, f"Waiting for Device Camera ({device_id})...", (70, 175),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (160, 190, 220), 1, cv2.LINE_AA)
+            ok, buf = cv2.imencode(".jpg", standby)
+            jpg = buf.tobytes() if ok else b""
+
+        if jpg:
+            yield (b"--frame\r\n"
+                   b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
+        time.sleep(0.08)
+
+
+@app.get("/api/device-camera/stream")
+def get_device_camera_stream(
+    device_id: str = Query("mobile-cam"),
+    mode: Literal["annotated", "raw"] = Query("annotated"),
+):
+    """Live MJPEG stream of the connected mobile/browser device camera with YOLO bounding boxes."""
+    return StreamingResponse(
+        _generate_device_camera_mjpeg(device_id, mode),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+@app.get("/api/device-camera/status")
+def get_device_camera_status(device_id: Optional[str] = Query(None)):
+    """Return active mobile/device camera stream telemetry and latest detection."""
+    now = time.time()
+    with DEVICE_CAMERA_LOCK:
+        sessions = {
+            k: {
+                "device_id": v["device_id"],
+                "connected": (now - v["last_seen"]) < 6.0,
+                "resolution": v["resolution"],
+                "width": v["width"],
+                "height": v["height"],
+                "fps": v["fps"],
+                "frame_count": v["frame_count"],
+                "last_seen_sec_ago": round(now - v["last_seen"], 2),
+                "stream_url": f"/api/device-camera/stream?device_id={v['device_id']}",
+                "latest_detection": v["latest_detection"],
+            }
+            for k, v in DEVICE_CAMERA_SESSIONS.items()
+        }
+
+    active = sessions.get(device_id) if device_id else (next(iter(sessions.values())) if sessions else None)
+    return {
+        "active": active is not None and active["connected"],
+        "session": active,
+        "sessions": list(sessions.values()),
+    }
+
+
+@app.post("/api/device-camera/stop")
+@app.delete("/api/device-camera/stream")
+def stop_device_camera_stream(device_id: str = Query("mobile-cam")):
+    """Stop and clear a mobile/device camera stream session."""
+    with DEVICE_CAMERA_LOCK:
+        removed = DEVICE_CAMERA_SESSIONS.pop(device_id, None) is not None
+    return {"status": "stopped" if removed else "not_found", "device_id": device_id}
+
+
+@app.websocket("/ws/device-camera")
+async def device_camera_websocket(
+    websocket: WebSocket,
+    device_id: str = Query("mobile-cam"),
+    conf: float = Query(0.45),
+    node_id: int = Query(1),
+):
+    """Low-latency WebSocket stream for mobile/browser cameras (binary JPEG or base64 JSON)."""
+    await websocket.accept()
+    try:
+        while True:
+            msg = await websocket.receive()
+            if msg.get("type") == "websocket.disconnect":
+                break
+            img_bytes = msg.get("bytes")
+            frame_conf = conf
+            frame_node = node_id
+            if not img_bytes and msg.get("text"):
+                try:
+                    data = json.loads(msg["text"])
+                    if data.get("type") == "PING":
+                        await websocket.send_json({"type": "PONG"})
+                        continue
+                    raw_img = data.get("image", "")
+                    _, encoded = raw_img.split(",", 1) if "," in raw_img else ("", raw_img)
+                    img_bytes = base64.b64decode(encoded)
+                    frame_conf = float(data.get("conf", conf))
+                    frame_node = int(data.get("node_id", node_id))
+                except Exception as parse_err:
+                    await websocket.send_json({"error": f"Invalid frame payload: {parse_err}"})
+                    continue
+
+            if img_bytes:
+                try:
+                    res = _process_and_store_device_frame(
+                        img_bytes=img_bytes,
+                        device_id=device_id,
+                        conf=frame_conf,
+                        node_id=frame_node,
+                        include_annotated=False,
+                    )
+                    await websocket.send_json(res)
+                except Exception as infer_err:
+                    await websocket.send_json({"error": str(infer_err)})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        pass
 
 
 @app.get("/api/droidcam/status")
@@ -2447,7 +2769,7 @@ def get_historical_notifications(limit: int = Query(50, ge=1, le=200)):
 def get_events(limit: int = Query(50, ge=1, le=200)):
     """Unified API: Combines operational Hot PostgreSQL data with Supabase permanent historical data."""
     db = SessionLocal()
-    sup_db = SupabaseSessionLocal()
+    sup_db = SupabaseSessionLocal() if (is_supabase_available() and SupabaseSessionLocal) else None
     try:
         hot_records = db.query(EventRecord).order_by(EventRecord.created_at.desc()).limit(limit).all()
         events_dict = {}
@@ -2473,7 +2795,7 @@ def get_events(limit: int = Query(50, ge=1, le=200)):
                 "storage_layer": "HOT_POSTGRESQL"
             }
 
-        if len(events_dict) < limit:
+        if sup_db and len(events_dict) < limit:
             try:
                 sup_records = sup_db.query(HistoricalDetection).order_by(HistoricalDetection.created_at.desc()).limit(limit - len(events_dict)).all()
                 for r in sup_records:
@@ -2504,21 +2826,23 @@ def get_events(limit: int = Query(50, ge=1, le=200)):
         return {"count": len(events_list), "events": events_list}
     finally:
         db.close()
-        sup_db.close()
+        if sup_db:
+            sup_db.close()
 
 
 @app.get("/api/reports")
 def get_reports():
     """Return aggregated report combining operational Hot DB and historical Supabase DB data."""
     db = SessionLocal()
-    sup_db = SupabaseSessionLocal()
+    sup_db = SupabaseSessionLocal() if (is_supabase_available() and SupabaseSessionLocal) else None
     try:
         hot_count = db.query(EventRecord).count()
         sup_count = 0
-        try:
-            sup_count = sup_db.query(HistoricalDetection).count()
-        except Exception:
-            pass
+        if sup_db:
+            try:
+                sup_count = sup_db.query(HistoricalDetection).count()
+            except Exception:
+                pass
 
         total = hot_count + sup_count
         return {
@@ -2531,7 +2855,8 @@ def get_reports():
         }
     finally:
         db.close()
-        sup_db.close()
+        if sup_db:
+            sup_db.close()
 
 
 @app.get("/api/storage/status")
@@ -2551,7 +2876,7 @@ def trigger_storage_migration(force_all_completed: bool = Query(False)):
 def get_event_detail(event_id: str):
     """Retrieve full detail for a specific event from Hot DB or Supabase DB."""
     db = SessionLocal()
-    sup_db = SupabaseSessionLocal()
+    sup_db = SupabaseSessionLocal() if (is_supabase_available() and SupabaseSessionLocal) else None
     try:
         r = db.query(EventRecord).filter(EventRecord.event_id == event_id).first()
         if r:
@@ -2560,19 +2885,21 @@ def get_event_detail(event_id: str):
             }
         
         # Fallback to Supabase historical DB
-        try:
-            hr = sup_db.query(HistoricalDetection).filter(HistoricalDetection.event_id == event_id).first()
-            if hr:
-                return json.loads(hr.raw_payload_json) if hr.raw_payload_json else {
-                    "event_id": hr.event_id, "species": hr.species, "threat": hr.threat_level
-                }
-        except Exception:
-            pass
+        if sup_db:
+            try:
+                hr = sup_db.query(HistoricalDetection).filter(HistoricalDetection.event_id == event_id).first()
+                if hr:
+                    return json.loads(hr.raw_payload_json) if hr.raw_payload_json else {
+                        "event_id": hr.event_id, "species": hr.species, "threat": hr.threat_level
+                    }
+            except Exception:
+                pass
 
         raise HTTPException(status_code=404, detail="Event not found")
     finally:
         db.close()
-        sup_db.close()
+        if sup_db:
+            sup_db.close()
 
 
 @app.get("/api/intrusions")
