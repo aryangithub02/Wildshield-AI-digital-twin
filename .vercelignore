@@ -1,18 +1,31 @@
-# Vercel Deployment Exclusions
+# Vercel Frontend-Only Deployment Exclusions (Backend runs on Render)
 node_modules
 dist
+.venv
+.git
 .env
 .env*
-.git
-*.db
-*.mp4
-*.docx
-Animals Datasets 1
-Animals Datasets 2
-WildShield-Dataset/train
-WildShield-Dataset/val
-WildShield-Dataset/raw
-WildShield-Dataset/processed
-WildShield-Dataset/rejected
+api
+backend
+weights
+audio
+audios
+firmware
 runs
 __pycache__
+Wildshield AI Workflow
+Animals Datasets 1
+Animals Datasets 2
+WildShield-Dataset
+requirements.txt
+*.py
+*.pt
+*.zip
+*.db
+*.db*
+*.mp4
+*.docx
+*.bat
+*.sh
+*.csv
+*.md

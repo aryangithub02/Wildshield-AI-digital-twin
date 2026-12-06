@@ -1,12 +1,14 @@
 {
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "rewrites": [
     {
       "source": "/api/(.*)",
-      "destination": "/api/index.py"
+      "destination": "https://wildshield-ai-digital-twin-1.onrender.com/api/$1"
     },
     {
       "source": "/static-test-images/(.*)",
-      "destination": "/api/index.py"
+      "destination": "https://wildshield-ai-digital-twin-1.onrender.com/static-test-images/$1"
     },
     {
       "source": "/(.*)",
