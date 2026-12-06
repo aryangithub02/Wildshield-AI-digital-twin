@@ -11,7 +11,7 @@ import glob
 import asyncio
 import json
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Union
+from typing import Optional, List, Dict, Any, Union, Literal
 from datetime import datetime
 import logging
 import urllib.request
@@ -1740,7 +1740,7 @@ def get_droidcam_status(ip: str = Query("192.168.1.8"), port: int = Query(4747))
 
 @app.get("/api/camera/stream")
 @app.get("/api/stream")
-def get_camera_stream(mode: str = Query("annotated", enum=["annotated", "raw"])):
+def get_camera_stream(mode: Literal["annotated", "raw"] = Query("annotated")):
     """
     Browser-compatible multipart MJPEG live video stream.
     Directly embeddable in React <img> tags: <img src="/api/camera/stream" />
