@@ -13,6 +13,7 @@ requests>=2.28.0
 
 # 2. Database & Persistence (Neon PostgreSQL & Local SQLite)
 sqlalchemy>=2.0.0
+psycopg[binary]>=3.2.0
 psycopg2-binary>=2.9.0
 
 # 3. Computer Vision & Deep Learning (YOLOv11 & Edge Surveillance)

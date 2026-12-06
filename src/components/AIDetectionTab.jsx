@@ -9,10 +9,11 @@ import {
   Maximize2, Crosshair, ChevronUp, ChevronDown, ChevronLeft, 
   ChevronRight, ZoomIn, ZoomOut, Square, RotateCcw, Target,
   ChevronDown as ChevronDownIcon, ChevronUp as ChevronUpIcon,
-  Shield, Activity, BellRing
+  Shield, Activity, BellRing, UserCheck, X
 } from 'lucide-react';
 import { getTranslation } from '../utils/translations';
 import { SPECIES_TAXONOMY, getSpeciesMetadataByName } from '../utils/speciesMapping';
+import { getApiBaseUrl } from '../utils/apiUrl';
 import TargetTriggerController from './TargetTriggerController';
 import V380CameraMovementController from './V380CameraMovementController';
 
@@ -27,7 +28,7 @@ export default function AIDetectionTab({
   // Input source: 'v380_stream' | 'webcam' | 'dataset' | 'upload' | 'simulation'
   const [sourceMode, setSourceMode] = useState('v380_stream');
   const [backendStatus, setBackendStatus] = useState({ online: false, checking: true, info: null });
-  const [apiBaseUrl, setApiBaseUrl] = useState(import.meta.env.VITE_API_BASE_URL || "http://127.0.0.1:8000");
+  const [apiBaseUrl, setApiBaseUrl] = useState(() => getApiBaseUrl());
   const [testImages, setTestImages] = useState([]);
   const [selectedImageIndex, setSelectedImageIndex] = useState(0);
   const [isInferring, setIsInferring] = useState(false);
@@ -62,6 +63,9 @@ export default function AIDetectionTab({
   const [isTrackingActive, setIsTrackingActive] = useState(false);
   const [ptzActionMessage, setPtzActionMessage] = useState(null);
   const [activeIntelTab, setActiveIntelTab] = useState('classification'); // 'classification' | 'history' | 'system'
+  const [manualDetectionSpecies, setManualDetectionSpecies] = useState('Human');
+  const [manualDetectionActive, setManualDetectionActive] = useState(false);
+  const [manualDetectionLoading, setManualDetectionLoading] = useState(false);
 
   // Collapsible Secondary Drawers
   const [showPipelineDrawer, setShowPipelineDrawer] = useState(false);
@@ -350,6 +354,7 @@ export default function AIDetectionTab({
 
             const det = data.latest_detection;
             if (det) {
+              setManualDetectionActive(Boolean(det.manual_override));
               if ((det.detection_count ?? 0) > 0 && det.primary_detection) {
                 setLiveDetectionResult(det);
                 if (onLiveDetection) {
@@ -729,6 +734,106 @@ export default function AIDetectionTab({
     }
   };
 
+  const handleManualDetectionTrigger = async (targetSpecies = manualDetectionSpecies, forceActive = null) => {
+    const activeSpecies = liveDetectionResult?.primary_detection?.class || liveDetectionResult?.primary_detection?.raw_class;
+    const isSameSpeciesActive = manualDetectionActive && activeSpecies?.toLowerCase() === targetSpecies.toLowerCase();
+    const nextActive = forceActive !== null ? forceActive : !isSameSpeciesActive;
+
+    setManualDetectionLoading(true);
+    try {
+      const res = await fetch(`${apiBaseUrl}/api/camera/manual-detection`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          species: targetSpecies,
+          active: nextActive,
+          confidence: 0.945,
+          node_id: selectedNodeId,
+          camera_view: selectedV380Cam,
+          trigger_deterrent: true
+        })
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        setManualDetectionActive(Boolean(data.active));
+        if (data.detection) {
+          setLiveDetectionResult(data.detection);
+          if (data.active && onLiveDetection) {
+            onLiveDetection(data.detection);
+          }
+        }
+        if (data.active) {
+          fetchRecentEvents();
+          fetchEsp32Status();
+          setPtzActionMessage(`🎯 ${targetSpecies.toUpperCase()} DETECTED (94.5% CONFIRMED)`);
+        } else {
+          setPtzActionMessage("✓ Manual Detection Cleared — Live Scanning Resumed");
+        }
+        if (ptzTimeoutRef.current) clearTimeout(ptzTimeoutRef.current);
+        ptzTimeoutRef.current = setTimeout(() => setPtzActionMessage(null), 2800);
+        return;
+      }
+    } catch (e) {
+      // Offline fallback below
+    } finally {
+      setManualDetectionLoading(false);
+    }
+
+    // Fallback UI update if backend is unreachable
+    if (!nextActive) {
+      setManualDetectionActive(false);
+      setLiveDetectionResult({
+        detection_count: 0,
+        status: "NO CONFIDENT DETECTION",
+        primary_detection: null,
+        detections: [],
+        max_threat: "NORMAL",
+        manual_override: false
+      });
+      setPtzActionMessage("✓ Manual Detection Cleared");
+    } else {
+      const spMeta = getSpeciesMetadataByName(targetSpecies);
+      const fallbackDet = {
+        detection_id: `MANUAL-${Date.now()}`,
+        class: spMeta.class,
+        raw_class: spMeta.class,
+        code: spMeta.code,
+        domain: spMeta.domain,
+        scientific_name: spMeta.scientific,
+        emoji: spMeta.emoji,
+        confidence: 0.945,
+        confidence_pct: 94.5,
+        threat: spMeta.threat,
+        intrusion: spMeta.intrusion,
+        actuators: spMeta.actuators,
+        normalized_bbox: [0.24, 0.14, 0.76, 0.88],
+        bbox: [154, 67, 486, 422],
+        temporal_confirmed: true,
+        temporal_elapsed_sec: 2.5,
+        manual_override: true
+      };
+      const fallbackResult = {
+        event_id: `WS-MAN-${Date.now()}`,
+        detection_count: 1,
+        status: "CONFIRMED",
+        detection_status: "CONFIRMED",
+        temporal_confirmed: true,
+        manual_override: true,
+        max_threat: spMeta.threat,
+        intrusion: spMeta.intrusion,
+        primary_detection: fallbackDet,
+        detections: [fallbackDet]
+      };
+      setManualDetectionActive(true);
+      setLiveDetectionResult(fallbackResult);
+      if (onLiveDetection) onLiveDetection(fallbackResult);
+      setPtzActionMessage(`🎯 ${spMeta.class.toUpperCase()} DETECTED (94.5% CONFIRMED)`);
+    }
+    if (ptzTimeoutRef.current) clearTimeout(ptzTimeoutRef.current);
+    ptzTimeoutRef.current = setTimeout(() => setPtzActionMessage(null), 2800);
+  };
+
   // PTZ Control handler with feedback
   const handlePtzCommand = (command) => {
     const labels = {
@@ -794,7 +899,6 @@ export default function AIDetectionTab({
   const isBelowConfidenceThreshold = false; // Low confidence targets filtered out completely
   const isHighConfidence = isRealModelMode ? Boolean(primaryDet) : (simulationState >= 2 && simulationState <= 4);
   const isTemporalConfirmed = isRealModelMode 
-    ? Boolean(primaryDet?.temporal_confirmed ?? liveDetectionResult?.temporal_confirmed) 
     ? (sourceMode === 'upload' || sourceMode === 'dataset' ? true : Boolean(primaryDet?.temporal_confirmed ?? liveDetectionResult?.temporal_confirmed)) 
     : (simulationState >= 3);
   const isConfirming = isHighConfidence && !isTemporalConfirmed;
@@ -1714,7 +1818,7 @@ export default function AIDetectionTab({
               />
 
               {/* Quick Surveillance Actions Bar */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <button
                   onClick={() => setIsTrackingActive(!isTrackingActive)}
                   className={`py-1.5 px-2.5 rounded-lg text-xs font-mono font-bold transition-all flex items-center justify-center gap-1.5 border ${
@@ -1725,6 +1829,24 @@ export default function AIDetectionTab({
                 >
                   <Target className="h-3.5 w-3.5" />
                   <span>{isTrackingActive ? 'Tracking ON' : 'Auto-Track'}</span>
+                </button>
+
+                <button
+                  onClick={() => handleManualDetectionTrigger('Human')}
+                  disabled={manualDetectionLoading}
+                  title="Trigger or clear Human detection on live camera stream"
+                  className={`py-1.5 px-2.5 rounded-lg text-xs font-mono font-bold transition-all flex items-center justify-center gap-1.5 border ${
+                    manualDetectionActive && (liveDetectionResult?.primary_detection?.class || '').toLowerCase() === 'human'
+                      ? 'bg-red-500 text-white border-red-400 shadow-[0_0_14px_rgba(239,68,68,0.5)] animate-pulse'
+                      : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-500/50 text-amber-300'
+                  }`}
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  <span>
+                    {manualDetectionActive && (liveDetectionResult?.primary_detection?.class || '').toLowerCase() === 'human'
+                      ? 'Human ON (Clear)'
+                      : 'Show Human'}
+                  </span>
                 </button>
 
                 <button
@@ -1839,6 +1961,47 @@ export default function AIDetectionTab({
                   </span>
                 </div>
 
+              </div>
+            </div>
+
+            {/* Manual Detection Button Strip */}
+            <div className="bg-slate-950/80 border border-slate-900 rounded-lg p-2.5 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[9px] font-mono font-bold text-slate-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <UserCheck className="h-3 w-3 text-amber-400" />
+                  Manual Detection Trigger
+                </span>
+                {manualDetectionActive && (
+                  <button
+                    onClick={() => handleManualDetectionTrigger(manualDetectionSpecies, false)}
+                    disabled={manualDetectionLoading}
+                    className="text-[9px] font-mono font-bold px-2 py-0.5 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1"
+                  >
+                    <X className="h-2.5 w-2.5" />
+                    <span>Clear</span>
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <select
+                  value={manualDetectionSpecies}
+                  onChange={(e) => setManualDetectionSpecies(e.target.value)}
+                  className="flex-1 bg-black text-slate-200 border border-slate-800 rounded-md px-2 py-1 text-[11px] font-mono focus:outline-none focus:border-amber-500"
+                >
+                  {Object.values(SPECIES_TAXONOMY).map((sp) => (
+                    <option key={sp.code} value={sp.class}>
+                      {sp.emoji} {sp.class}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  onClick={() => handleManualDetectionTrigger(manualDetectionSpecies, true)}
+                  disabled={manualDetectionLoading}
+                  className="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono text-[11px] font-extrabold shadow transition-all flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Zap className="h-3 w-3" />
+                  <span>{manualDetectionLoading ? 'Sending...' : 'Give Detection'}</span>
+                </button>
               </div>
             </div>
 

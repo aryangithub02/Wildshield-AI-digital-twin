@@ -22,6 +22,7 @@ import DeterrentAudioSection from './components/DeterrentAudioSection';
 import { getTranslation } from './utils/translations';
 import { SPECIES_TAXONOMY, getSpeciesMetadataByName } from './utils/speciesMapping';
 import { dispatchAnimalDetectionUrl, isHumanSpecies, playHumanDetectionSound } from './utils/animalUrlDispatcher';
+import { getApiBaseUrl, getWsUrl } from './utils/apiUrl';
 
 // Simulation state constants
 const STATE_IDLE = 0;
@@ -213,23 +214,8 @@ export default function App() {
     ]);
   };
 
-  const isLocalHost = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname.startsWith('192.168.') ||
-    window.location.hostname.startsWith('10.')
-  );
-
-  const renderBackendUrl = "https://wildshield-ai-digital-twin-1.onrender.com";
-  const renderWsUrl = "wss://wildshield-ai-digital-twin-1.onrender.com/ws";
-
-  const API_BASE_URL = isLocalHost
-    ? `http://${window.location.hostname}:8000`
-    : (import.meta.env.VITE_API_BASE_URL || renderBackendUrl);
-
-  const WS_URL = isLocalHost
-    ? `ws://${window.location.hostname}:8000/ws`
-    : (import.meta.env.VITE_WS_URL || renderWsUrl);
+  const API_BASE_URL = getApiBaseUrl();
+  const WS_URL = getWsUrl();
 
   // 1. Fetch available dataset images on mount & connect live WebSocket
   useEffect(() => {

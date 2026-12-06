@@ -7,8 +7,10 @@ import {
   ShieldAlert, Sparkles, Crosshair, Zap, Eye, Globe
 } from 'lucide-react';
 
+import { getApiBaseUrl } from '../utils/apiUrl';
+
 export default function V380CameraMovementController({
-  apiBaseUrl = "http://127.0.0.1:8000",
+  apiBaseUrl = getApiBaseUrl(),
   onFeedbackMessage = null,
   compact = false,
   className = ""

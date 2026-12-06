@@ -6,6 +6,7 @@ import {
   ArrowRight, RefreshCw, Send, Smartphone, Sparkles, Filter
 } from 'lucide-react';
 import { getTranslation } from '../utils/translations';
+import { getApiBaseUrl } from '../utils/apiUrl';
 import { getSpeciesMetadataByName } from '../utils/speciesMapping';
 
 export default function AlertsTab({ 
@@ -84,7 +85,7 @@ export default function AlertsTab({
   useEffect(() => {
     const fetchAlerts = async () => {
       try {
-        const res = await fetch("http://127.0.0.1:8000/api/events");
+        const res = await fetch(`${getApiBaseUrl()}/api/events`);
         if (res.ok) {
           const data = await res.json();
           if (data.events && data.events.length > 0) {

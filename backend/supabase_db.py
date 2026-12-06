@@ -26,16 +26,21 @@ if "channel_binding=" in SUPABASE_DATABASE_URL:
     if SUPABASE_DATABASE_URL.endswith("?"):
         SUPABASE_DATABASE_URL = SUPABASE_DATABASE_URL[:-1]
 
-supabase_engine = create_engine(
-    SUPABASE_DATABASE_URL,
-    pool_size=5,
-    max_overflow=10,
-    pool_recycle=300,
-    pool_pre_ping=True,
-    connect_args={"connect_timeout": 3}
-)
+try:
+    supabase_engine = create_engine(
+        SUPABASE_DATABASE_URL,
+        pool_size=5,
+        max_overflow=10,
+        pool_recycle=300,
+        pool_pre_ping=True,
+        connect_args={"connect_timeout": 3}
+    )
+    SupabaseSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=supabase_engine)
+except Exception as _sup_init_err:
+    print(f"[SUPABASE DB WARNING] Could not initialize Supabase engine ({_sup_init_err}). Continuing without Supabase.")
+    supabase_engine = None
+    SupabaseSessionLocal = None
 
-SupabaseSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=supabase_engine)
 SupabaseBase = declarative_base()
 
 _supabase_status = {"available": None, "last_check": 0}
@@ -43,6 +48,8 @@ _supabase_status = {"available": None, "last_check": 0}
 
 def is_supabase_available() -> bool:
     """Check if Supabase database is reachable with cached result to avoid blocking."""
+    if supabase_engine is None:
+        return False
     import time
     now = time.time()
     if _supabase_status["available"] is not None and (now - _supabase_status["last_check"] < 60):

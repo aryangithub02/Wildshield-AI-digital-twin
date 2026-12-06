@@ -265,6 +265,7 @@ LATEST_DETECTIONS_LOCK = threading.Lock()
 LATEST_DETECTIONS: List[Dict[str, Any]] = []
 LATEST_THREAT: str = "NORMAL"
 LAST_AI_DETECTION_RESULT: Optional[Dict[str, Any]] = None
+MANUAL_DETECTION_OVERRIDE: Optional[Dict[str, Any]] = None
 AI_INFERENCE_ACTIVE = False
 AI_INFERENCE_THREAD: Optional[threading.Thread] = None
 LAST_DB_PERSIST_TIME: float = 0.0
@@ -296,7 +297,7 @@ def ai_inference_worker():
       2. 2-3 Second Temporal Confirmation: Requires the same class to remain detected
          consistently for >= 2.5 seconds before confirming the threat and activating deterrents.
     """
-    global LAST_AI_DETECTION_RESULT, LATEST_DETECTIONS, LATEST_THREAT, AI_INFERENCE_ACTIVE
+    global LAST_AI_DETECTION_RESULT, LATEST_DETECTIONS, LATEST_THREAT, AI_INFERENCE_ACTIVE, MANUAL_DETECTION_OVERRIDE
     global _consecutive_misses, _last_heartbeat_broadcast
     global TEMPORAL_TARGET_CLASS, TEMPORAL_FIRST_SEEN, TEMPORAL_LAST_SEEN, TEMPORAL_CONFIRMED
     print(f"[AI WORKER] Decoupled YOLO inference started (Conf floor: 75%, Temporal window: {TEMPORAL_WINDOW_SEC}s)...")
@@ -333,6 +334,23 @@ def ai_inference_worker():
         if now - last_infer_time < infer_interval:
             time.sleep(0.01)
             continue
+
+        # Preserve manual operator detection override while active
+        with LATEST_DETECTIONS_LOCK:
+            _override = MANUAL_DETECTION_OVERRIDE
+        if _override is not None:
+            expires_at = _override.get("expires_at")
+            if expires_at is not None and now > expires_at:
+                with LATEST_DETECTIONS_LOCK:
+                    MANUAL_DETECTION_OVERRIDE = None
+            else:
+                with LATEST_DETECTIONS_LOCK:
+                    LATEST_DETECTIONS = list(_override["detections"])
+                    LATEST_THREAT = _override["max_threat"]
+                    LAST_AI_DETECTION_RESULT = dict(_override["payload"])
+                last_infer_time = now
+                time.sleep(0.05)
+                continue
 
         # Fetch newest frame without blocking the capture thread
         success, frame, ts, seq = LOW_LATENCY_CAPTURE.get_latest_frame(copy=True)
@@ -675,9 +693,19 @@ def get_status():
     is_loaded = MODEL is not None
     test_img_count = len(glob.glob(str(TEST_IMAGES_DIR / "*.*"))) if TEST_IMAGES_DIR.exists() else 0
     
-    db = SessionLocal()
-    total_events = db.query(EventRecord).count()
-    db.close()
+    total_events = 0
+    db_online = True
+    try:
+        from sqlalchemy import text
+        db = SessionLocal()
+        try:
+            db.execute(text("SET LOCAL statement_timeout = 1200"))
+        except Exception:
+            pass
+        total_events = db.query(EventRecord).count()
+        db.close()
+    except Exception:
+        db_online = False
 
     cam_metrics = LOW_LATENCY_CAPTURE.get_metrics()
 
@@ -685,7 +713,7 @@ def get_status():
         "status": "online" if is_loaded else "model_unloaded",
         "backend": "ONLINE",
         "model": "LOADED" if is_loaded else "UNLOADED",
-        "database": "ONLINE",
+        "database": "ONLINE" if db_online else "DEGRADED",
         "mqtt": "ONLINE" if mqtt_service.is_connected else "STANDBY",
         "firebase": "READY",
         "websocket": "ACTIVE",
@@ -1303,6 +1331,43 @@ def process_pil_inference(
     }
 
     # 5. Persist to PostgreSQL Database (Throttled for high-frequency live stream)
+    _persist_and_dispatch_event(
+        response_payload=response_payload,
+        detections=detections,
+        primary_detection=primary_detection,
+        eval_result=eval_result,
+        event_id=event_id,
+        intrusion_id=intrusion_id,
+        camera_id=camera_id,
+        node_name=node_name,
+        infer_time_ms=infer_time_ms,
+        source=source,
+        annotated_b64=annotated_b64,
+        now_iso=now_iso,
+        time_fmt=time_fmt,
+        trigger_deterrent=True,
+    )
+
+    return response_payload
+
+
+def _persist_and_dispatch_event(
+    response_payload: Dict[str, Any],
+    detections: List[Dict[str, Any]],
+    primary_detection: Optional[Dict[str, Any]],
+    eval_result: Dict[str, Any],
+    event_id: str,
+    intrusion_id: str,
+    camera_id: str,
+    node_name: str,
+    infer_time_ms: float,
+    source: str,
+    annotated_b64: str,
+    now_iso: str,
+    time_fmt: str,
+    trigger_deterrent: bool = True,
+) -> None:
+    """Persist detection event to local/Supabase DB and dispatch hardware/WS notifications."""
     global LAST_DB_PERSIST_TIME
     should_persist = bool(detections)
     if source == "V380_LIVE":
@@ -1312,11 +1377,119 @@ def process_pil_inference(
         else:
             LAST_DB_PERSIST_TIME = now_t
 
-    if should_persist:
-        db = SessionLocal()
+    if not should_persist:
+        return
+
+    db = SessionLocal()
+    try:
+        # 1. Detection Record
+        record = EventRecord(
+            event_id=event_id,
+            farm_id="WS-FARM-001",
+            device_id=camera_id,
+            camera_id=camera_id,
+            node_id=camera_id,
+            zone_id="ZONE-01",
+            farm_zone=node_name,
+            species=primary_detection["class"],
+            species_code=primary_detection["code"],
+            code=primary_detection["code"],
+            confidence=primary_detection["confidence_pct"],
+            bbox=json.dumps(primary_detection["bbox"]),
+            threat_level=eval_result["threat_level"],
+            intrusion=eval_result["is_intrusion"],
+            inside_geofence=eval_result["is_intrusion"],
+            source=source,
+            annotated_image_path=annotated_b64,
+            annotated_image=annotated_b64,
+            inference_time_ms=infer_time_ms,
+            decision_action=eval_result["action"],
+            prevention_status="ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
+            actuators_json=json.dumps(eval_result["actuators"]),
+            notification_status="SENT" if eval_result["is_intrusion"] else "NONE",
+            status="DETECTED",
+            timestamp=now_iso,
+            time_formatted=time_fmt,
+            detected_at=now_iso,
+            raw_payload_json=json.dumps(response_payload)
+        )
+        db.add(record)
+
+        # 2. Intrusion Record
+        if eval_result["is_intrusion"]:
+            intrusion_rec = Intrusion(
+                intrusion_id=intrusion_id,
+                event_id=event_id,
+                farm_id="WS-FARM-001",
+                device_id=camera_id,
+                species=primary_detection["class"],
+                species_code=primary_detection["code"],
+                confidence=primary_detection["confidence_pct"],
+                zone_id="ZONE-01",
+                threat_level=eval_result["threat_level"],
+                status="ACTIVE",
+                entered_at=now_iso,
+                source=source
+            )
+            db.add(intrusion_rec)
+
+        # 3. Prevention Action Record
+        prevention_rec = PreventionAction(
+            prevention_id=f"PREV-{event_id}",
+            event_id=event_id,
+            siren=eval_result["actuators"].get("siren", False),
+            floodlight=eval_result["actuators"].get("floodlight", False),
+            speaker=eval_result["actuators"].get("speaker", False),
+            sprinkler=eval_result["actuators"].get("sprinkler", False),
+            decision=eval_result["action"],
+            status="ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
+            activated_at=now_iso
+        )
+        db.add(prevention_rec)
+
+        # 4. Notification Record
+        if eval_result["is_intrusion"]:
+            notif_rec = NotificationRecord(
+                notification_id=f"NOTIF-{event_id}",
+                event_id=event_id,
+                farmer_id="FARMER-001",
+                title=f"{'[DEMO] ' if source == 'SIMULATION' else ''}Wildlife Alert",
+                message=f"{primary_detection['class']} detected in {node_name}. Risk: {eval_result['threat_level']}.",
+                notification_type="INTRUSION_ALERT",
+                status="SENT",
+                created_at=now_iso,
+                sent_at=now_iso
+            )
+            db.add(notif_rec)
+
+        # 5. Analytics Event Record
+        analytics_rec = AnalyticsEvent(
+            farm_id="WS-FARM-001",
+            event_id=event_id,
+            species=primary_detection["class"],
+            zone_id="ZONE-01",
+            threat_level=eval_result["threat_level"],
+            prevention_used=eval_result["action"],
+            source=source,
+            timestamp=now_iso
+        )
+        db.add(analytics_rec)
+
+        db.commit()
+        print(f"[DB SUCCESS] Event {event_id} & Intrusion {intrusion_id} saved to Hot PostgreSQL.")
+    except Exception as e:
+        db.rollback()
+        print(f"[DB ERROR] Failed to save detection event: {e}")
+    finally:
+        db.close()
+
+    # 5b. Persist directly to Permanent Supabase PostgreSQL Historical Database (if available)
+    if is_supabase_available():
+        sup_db = None
         try:
-            # 1. Detection Record
-            record = EventRecord(
+            sup_db = SupabaseSessionLocal()
+            img_ref = f"/api/events/{event_id}/image" if annotated_b64 and len(annotated_b64) > 500 else annotated_b64
+            sup_det = HistoricalDetection(
                 event_id=event_id,
                 farm_id="WS-FARM-001",
                 device_id=camera_id,
@@ -1333,8 +1506,7 @@ def process_pil_inference(
                 intrusion=eval_result["is_intrusion"],
                 inside_geofence=eval_result["is_intrusion"],
                 source=source,
-                annotated_image_path=annotated_b64,
-                annotated_image=annotated_b64,
+                image_url=img_ref,
                 inference_time_ms=infer_time_ms,
                 decision_action=eval_result["action"],
                 prevention_status="ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
@@ -1346,11 +1518,10 @@ def process_pil_inference(
                 detected_at=now_iso,
                 raw_payload_json=json.dumps(response_payload)
             )
-            db.add(record)
+            sup_db.add(sup_det)
 
-            # 2. Intrusion Record
             if eval_result["is_intrusion"]:
-                intrusion_rec = Intrusion(
+                sup_int = HistoricalIntrusion(
                     intrusion_id=intrusion_id,
                     event_id=event_id,
                     farm_id="WS-FARM-001",
@@ -1364,25 +1535,23 @@ def process_pil_inference(
                     entered_at=now_iso,
                     source=source
                 )
-                db.add(intrusion_rec)
+                sup_db.add(sup_int)
 
-            # 3. Prevention Action Record
-            prevention_rec = PreventionAction(
+            sup_prev = HistoricalPreventionAction(
                 prevention_id=f"PREV-{event_id}",
                 event_id=event_id,
                 siren=eval_result["actuators"].get("siren", False),
                 floodlight=eval_result["actuators"].get("floodlight", False),
-                speaker=eval_result["actuators"].get("speaker", False),
+                speaker=eval_result["actuators"].get("speaker", False) or eval_result["actuators"].get("predator_speaker", False),
                 sprinkler=eval_result["actuators"].get("sprinkler", False),
                 decision=eval_result["action"],
                 status="ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
                 activated_at=now_iso
             )
-            db.add(prevention_rec)
+            sup_db.add(sup_prev)
 
-            # 4. Notification Record
             if eval_result["is_intrusion"]:
-                notif_rec = NotificationRecord(
+                sup_notif = HistoricalNotification(
                     notification_id=f"NOTIF-{event_id}",
                     event_id=event_id,
                     farmer_id="FARMER-001",
@@ -1393,203 +1562,99 @@ def process_pil_inference(
                     created_at=now_iso,
                     sent_at=now_iso
                 )
-                db.add(notif_rec)
+                sup_db.add(sup_notif)
 
-            # 5. Analytics Event Record
-            analytics_rec = AnalyticsEvent(
-                farm_id="WS-FARM-001",
-                event_id=event_id,
-                species=primary_detection["class"],
-                zone_id="ZONE-01",
-                threat_level=eval_result["threat_level"],
-                prevention_used=eval_result["action"],
-                source=source,
-                timestamp=now_iso
-            )
-            db.add(analytics_rec)
-
-            db.commit()
-            print(f"[DB SUCCESS] Event {event_id} & Intrusion {intrusion_id} saved to Hot PostgreSQL.")
-        except Exception as e:
-            db.rollback()
-            print(f"[DB ERROR] Failed to save detection event: {e}")
+            sup_db.commit()
+            print(f"[SUPABASE SUCCESS] Event {event_id} stored directly in Supabase PostgreSQL.")
+        except Exception as sup_err:
+            if sup_db:
+                try:
+                    sup_db.rollback()
+                except Exception:
+                    pass
+            print(f"[SUPABASE DIRECT PERSIST NOTICE] {sup_err}")
         finally:
-            db.close()
+            if sup_db:
+                try:
+                    sup_db.close()
+                except Exception:
+                    pass
 
-        # 5b. Persist directly to Permanent Supabase PostgreSQL Historical Database (if available)
-        if is_supabase_available():
-            sup_db = None
-            try:
-                sup_db = SupabaseSessionLocal()
-                img_ref = f"/api/events/{event_id}/image" if annotated_b64 and len(annotated_b64) > 500 else annotated_b64
-                sup_det = HistoricalDetection(
-                    event_id=event_id,
-                    farm_id="WS-FARM-001",
-                    device_id=camera_id,
-                    camera_id=camera_id,
-                    node_id=camera_id,
-                    zone_id="ZONE-01",
-                    farm_zone=node_name,
-                    species=primary_detection["class"],
-                    species_code=primary_detection["code"],
-                    code=primary_detection["code"],
-                    confidence=primary_detection["confidence_pct"],
-                    bbox=json.dumps(primary_detection["bbox"]),
-                    threat_level=eval_result["threat_level"],
-                    intrusion=eval_result["is_intrusion"],
-                    inside_geofence=eval_result["is_intrusion"],
-                    source=source,
-                    image_url=img_ref,
-                    inference_time_ms=infer_time_ms,
-                    decision_action=eval_result["action"],
-                    prevention_status="ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
-                    actuators_json=json.dumps(eval_result["actuators"]),
-                    notification_status="SENT" if eval_result["is_intrusion"] else "NONE",
-                    status="DETECTED",
-                    timestamp=now_iso,
-                    time_formatted=time_fmt,
-                    detected_at=now_iso,
-                    raw_payload_json=json.dumps(response_payload)
-                )
-                sup_db.add(sup_det)
+    # 5c. Physical Hardware Deterrent Trigger (ESP32 Actuator)
+    should_esp32_deter = trigger_deterrent and esp32_service.evaluate_deterrent_trigger(
+        detections=detections,
+        threat_level=eval_result["threat_level"],
+        is_intrusion=eval_result["is_intrusion"]
+    )
+    # Note: Live stream (V380_LIVE) is directly managed by ai_inference_worker for zero-hold control.
+    if source != "V380_LIVE" and should_esp32_deter:
+        primary_cls = primary_detection["class"] if primary_detection else "Intrusion"
+        esp32_service.activate(reason=f"AI confirmed {primary_cls} ({eval_result['threat_level']})")
 
-                if eval_result["is_intrusion"]:
-                    sup_int = HistoricalIntrusion(
-                        intrusion_id=intrusion_id,
-                        event_id=event_id,
-                        farm_id="WS-FARM-001",
-                        device_id=camera_id,
-                        species=primary_detection["class"],
-                        species_code=primary_detection["code"],
-                        confidence=primary_detection["confidence_pct"],
-                        zone_id="ZONE-01",
-                        threat_level=eval_result["threat_level"],
-                        status="ACTIVE",
-                        entered_at=now_iso,
-                        source=source
-                    )
-                    sup_db.add(sup_int)
+    # Automatic custom URL hit for detected animal or human
+    if primary_detection:
+        animal_url_service.dispatch(primary_detection["class"], primary_detection)
 
-                sup_prev = HistoricalPreventionAction(
-                    prevention_id=f"PREV-{event_id}",
-                    event_id=event_id,
-                    siren=eval_result["actuators"].get("siren", False),
-                    floodlight=eval_result["actuators"].get("floodlight", False),
-                    speaker=eval_result["actuators"].get("speaker", False) or eval_result["actuators"].get("predator_speaker", False),
-                    sprinkler=eval_result["actuators"].get("sprinkler", False),
-                    decision=eval_result["action"],
-                    status="ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
-                    activated_at=now_iso
-                )
-                sup_db.add(sup_prev)
-
-                if eval_result["is_intrusion"]:
-                    sup_notif = HistoricalNotification(
-                        notification_id=f"NOTIF-{event_id}",
-                        event_id=event_id,
-                        farmer_id="FARMER-001",
-                        title=f"{'[DEMO] ' if source == 'SIMULATION' else ''}Wildlife Alert",
-                        message=f"{primary_detection['class']} detected in {node_name}. Risk: {eval_result['threat_level']}.",
-                        notification_type="INTRUSION_ALERT",
-                        status="SENT",
-                        created_at=now_iso,
-                        sent_at=now_iso
-                    )
-                    sup_db.add(sup_notif)
-
-                sup_db.commit()
-                print(f"[SUPABASE SUCCESS] Event {event_id} stored directly in Supabase PostgreSQL.")
-            except Exception as sup_err:
-                if sup_db:
-                    try:
-                        sup_db.rollback()
-                    except Exception:
-                        pass
-                print(f"[SUPABASE DIRECT PERSIST NOTICE] {sup_err}")
-            finally:
-                if sup_db:
-                    try:
-                        sup_db.close()
-                    except Exception:
-                        pass
-
-        # 5c. Physical Hardware Deterrent Trigger (ESP32 Actuator)
-        should_esp32_deter = esp32_service.evaluate_deterrent_trigger(
-            detections=detections,
-            threat_level=eval_result["threat_level"],
-            is_intrusion=eval_result["is_intrusion"]
-        )
-        # Note: Live stream (V380_LIVE) is directly managed by ai_inference_worker for zero-hold control.
-        if source != "V380_LIVE" and should_esp32_deter:
-            primary_cls = primary_detection["class"] if primary_detection else "Intrusion"
-            esp32_service.activate(reason=f"AI confirmed {primary_cls} ({eval_result['threat_level']})")
-
-        # Automatic custom URL hit for detected animal or human
-        if primary_detection:
-            animal_url_service.dispatch(primary_detection["class"], primary_detection)
-
-        # 6. WebSocket Broadcast INTRUSION_CREATED (Only after DB transaction commits)
-        if eval_result["is_intrusion"]:
-            dispatch_background_task(
-                ws_manager.broadcast_event(
-                    event_type="INTRUSION_CREATED",
-                    data={
-                        "intrusion_id": intrusion_id,
-                        "event_id": event_id,
-                        "species": primary_detection["class"],
-                        "species_code": primary_detection["code"],
-                        "confidence": primary_detection["confidence_pct"],
-                        "zone": node_name,
-                        "threat": eval_result["threat_level"],
-                        "status": "ACTIVE",
-                        "source": source
-                    },
-                    priority=eval_result["threat_level"]
-                )
-            )
-
-        # 7. Execute Prevention & MQTT Actuators
-        if eval_result["is_intrusion"] or should_esp32_deter:
-            dispatch_background_task(
-                prevention_service.activate_deterrent(
-                    event_id=event_id,
-                    node_code=camera_id,
-                    species=primary_detection["class"] if primary_detection else "Target",
-                    actuators=eval_result["actuators"],
-                    duration_seconds=15,
-                    triggered_by="AI_ENGINE",
-                    intrusion_id=intrusion_id
-                )
-            )
-            mqtt_service.publish_deterrent_command(
-                farm_id="WS-FARM-001",
-                node_id=camera_id,
-                event_id=event_id,
-                command="ACTIVATE_DETERRENT",
-                actuators=eval_result["actuators"]
-            )
-            # Dispatch FCM Notification
-            dispatch_background_task(
-                notification_service.send_event_notification(
-                    event_id=event_id,
-                    species=primary_detection["class"] if primary_detection else "Target",
-                    confidence=primary_detection["confidence"] if primary_detection else 0.85,
-                    farm_zone=node_name,
-                    threat_level=eval_result["threat_level"],
-                    action_taken=eval_result["action"]
-                )
-            )
-
-        # 8. Broadcast DETECTION_EVENT to all Clients
+    # 6. WebSocket Broadcast INTRUSION_CREATED (Only after DB transaction commits)
+    if eval_result["is_intrusion"]:
         dispatch_background_task(
             ws_manager.broadcast_event(
-                event_type="DETECTION_EVENT",
-                data=response_payload,
+                event_type="INTRUSION_CREATED",
+                data={
+                    "intrusion_id": intrusion_id,
+                    "event_id": event_id,
+                    "species": primary_detection["class"],
+                    "species_code": primary_detection["code"],
+                    "confidence": primary_detection["confidence_pct"],
+                    "zone": node_name,
+                    "threat": eval_result["threat_level"],
+                    "status": "ACTIVE",
+                    "source": source
+                },
                 priority=eval_result["threat_level"]
             )
         )
 
-    return response_payload
+    # 7. Execute Prevention & MQTT Actuators
+    if eval_result["is_intrusion"] or should_esp32_deter:
+        dispatch_background_task(
+            prevention_service.activate_deterrent(
+                event_id=event_id,
+                node_code=camera_id,
+                species=primary_detection["class"] if primary_detection else "Target",
+                actuators=eval_result["actuators"],
+                duration_seconds=15,
+                triggered_by="AI_ENGINE",
+                intrusion_id=intrusion_id
+            )
+        )
+        mqtt_service.publish_deterrent_command(
+            farm_id="WS-FARM-001",
+            node_id=camera_id,
+            event_id=event_id,
+            command="ACTIVATE_DETERRENT",
+            actuators=eval_result["actuators"]
+        )
+        # Dispatch FCM Notification
+        dispatch_background_task(
+            notification_service.send_event_notification(
+                event_id=event_id,
+                species=primary_detection["class"] if primary_detection else "Target",
+                confidence=primary_detection["confidence"] if primary_detection else 0.85,
+                farm_zone=node_name,
+                threat_level=eval_result["threat_level"],
+                action_taken=eval_result["action"]
+            )
+        )
+
+    # 8. Broadcast DETECTION_EVENT to all Clients
+    dispatch_background_task(
+        ws_manager.broadcast_event(
+            event_type="DETECTION_EVENT",
+            data=response_payload,
+            priority=eval_result["threat_level"]
+        )
+    )
 
 
 
@@ -1803,6 +1868,199 @@ def switch_camera(payload: SwitchCameraRequest):
         "status": "connected" if LOW_LATENCY_CAPTURE.is_connected else "connecting",
         "resolution": metrics.get("resolution", "640x480"),
         "metrics": metrics
+    }
+
+
+class ManualDetectionRequest(BaseModel):
+    species: str = "Human"
+    active: bool = True
+    confidence: float = 0.945
+    node_id: int = 1
+    camera_view: str = "all"
+    duration_sec: Optional[float] = None
+    trigger_deterrent: bool = True
+
+
+@app.post("/api/camera/manual-detection")
+def set_manual_detection(payload: ManualDetectionRequest):
+    """Trigger or clear a manual detection (e.g. Human) on the live camera stream and AI pipeline."""
+    global MANUAL_DETECTION_OVERRIDE, LATEST_DETECTIONS, LATEST_THREAT, LAST_AI_DETECTION_RESULT
+
+    if not payload.active:
+        with LATEST_DETECTIONS_LOCK:
+            MANUAL_DETECTION_OVERRIDE = None
+            LATEST_DETECTIONS = []
+            LATEST_THREAT = "NORMAL"
+            LAST_AI_DETECTION_RESULT = {
+                "detection_count": 0,
+                "status": "NO CONFIDENT DETECTION",
+                "detection_status": "NO DETECTION",
+                "primary_detection": None,
+                "detections": [],
+                "max_threat": "NORMAL",
+                "temporal_confirmed": False,
+                "manual_override": False,
+            }
+        esp32_service.deactivate(reason="Manual detection cleared")
+        return {
+            "status": "cleared",
+            "active": False,
+            "detection": LAST_AI_DETECTION_RESULT,
+        }
+
+    node_info = NODE_MAPPING.get(payload.node_id, NODE_MAPPING[1])
+    camera_id = node_info["code"]
+    node_name = node_info["zone"]
+
+    metrics = LOW_LATENCY_CAPTURE.get_metrics()
+    img_width = int(metrics.get("width") or 640)
+    img_height = int(metrics.get("height") or 480)
+
+    view_boxes = {
+        "cam1": [0.28, 0.05, 0.72, 0.30],
+        "cam2": [0.28, 0.37, 0.72, 0.63],
+        "cam3": [0.28, 0.69, 0.72, 0.94],
+    }
+    norm_xyxy = view_boxes.get(payload.camera_view, [0.24, 0.14, 0.76, 0.88])
+    xyxy = [
+        round(norm_xyxy[0] * img_width, 1),
+        round(norm_xyxy[1] * img_height, 1),
+        round(norm_xyxy[2] * img_width, 1),
+        round(norm_xyxy[3] * img_height, 1),
+    ]
+
+    conf = max(0.75, min(0.99, float(payload.confidence)))
+    unique_seq = f"{datetime.now().strftime('%Y%m%d')}-{int(time.time()*1000)%100000:05d}"
+    event_id = f"WS-EVT-{unique_seq}"
+    intrusion_id = f"WS-INT-{unique_seq}"
+
+    det_obj = format_detection_payload(
+        detection_id=f"{event_id}-MAN01",
+        class_name=payload.species,
+        confidence=conf,
+        bbox=xyxy,
+        normalized_bbox=norm_xyxy,
+        camera_id=camera_id,
+        node_name=node_name,
+        img_width=img_width,
+        img_height=img_height,
+    )
+    det_obj["raw_class"] = det_obj["class"]
+    det_obj["is_accepted"] = True
+    det_obj["temporal_confirmed"] = True
+    det_obj["temporal_elapsed_sec"] = 2.5
+    det_obj["detection_status"] = "CONFIRMED"
+    det_obj["status"] = "HIGH CONFIDENCE"
+    det_obj["manual_override"] = True
+
+    eval_result = evaluate_decision(
+        species=det_obj["class"],
+        confidence=det_obj["confidence"],
+        inside_geofence=True,
+        zone=node_name,
+    )
+
+    now_iso = datetime.utcnow().isoformat()
+    time_fmt = datetime.now().strftime("%I:%M:%S %p")
+
+    annotated_b64 = ""
+    ok_frame, live_frame, _, _ = LOW_LATENCY_CAPTURE.get_latest_frame(copy=True)
+    if ok_frame and live_frame is not None:
+        x1, y1, x2, y2 = [int(v) for v in xyxy]
+        cv2.rectangle(live_frame, (x1, y1), (x2, y2), (0, 0, 220), 3)
+        lbl = f"{det_obj['class']} {det_obj['confidence_pct']}% [CONFIRMED]"
+        cv2.putText(live_frame, lbl, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 220), 2, cv2.LINE_AA)
+        ok_jpg, buf = cv2.imencode(".jpg", live_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
+        if ok_jpg:
+            annotated_b64 = f"data:image/jpeg;base64,{base64.b64encode(buf.tobytes()).decode('utf-8')}"
+
+    response_payload = {
+        "event_id": event_id,
+        "intrusion_id": intrusion_id,
+        "farm_id": "WS-FARM-001",
+        "source": "MANUAL_TRIGGER",
+        "timestamp": now_iso,
+        "time_formatted": time_fmt,
+        "camera_id": camera_id,
+        "node_id": camera_id,
+        "node_name": node_name,
+        "inference_time_ms": 1.2,
+        "detection_count": 1,
+        "status": "CONFIRMED",
+        "detection_status": "CONFIRMED",
+        "temporal_confirmed": True,
+        "temporal_elapsed_sec": 2.5,
+        "temporal_target_class": det_obj["class"],
+        "confidence_threshold": 0.75,
+        "manual_override": True,
+        "intrusion": eval_result["is_intrusion"],
+        "max_threat": eval_result["threat_level"],
+        "primary_detection": det_obj,
+        "detections": [det_obj],
+        "location": {
+            "zone": node_name,
+            "distance_m": 12.0,
+            "direction": "Crop Center",
+            "inside_geofence": eval_result["is_intrusion"],
+        },
+        "behaviour": eval_result["behaviour"],
+        "threat": {
+            "level": eval_result["threat_level"],
+            "reason": eval_result["threat_reason"],
+        },
+        "decision": {
+            "action": eval_result["action"],
+            "actuators": eval_result["actuators"],
+        },
+        "prevention": {
+            **eval_result["actuators"],
+            "status": "ACTIVE" if eval_result["is_intrusion"] else "STANDBY",
+        },
+        "notification": {
+            "status": "SENT" if eval_result["is_intrusion"] else "NONE",
+            "channel": "FCM",
+        },
+        "annotated_image": annotated_b64,
+    }
+
+    expires_at = (time.time() + payload.duration_sec) if payload.duration_sec else None
+    with LATEST_DETECTIONS_LOCK:
+        MANUAL_DETECTION_OVERRIDE = {
+            "detections": [det_obj],
+            "max_threat": eval_result["threat_level"],
+            "payload": response_payload,
+            "expires_at": expires_at,
+        }
+        LATEST_DETECTIONS = [det_obj]
+        LATEST_THREAT = eval_result["threat_level"]
+        LAST_AI_DETECTION_RESULT = response_payload
+
+    threading.Thread(
+        target=_persist_and_dispatch_event,
+        kwargs={
+            "response_payload": response_payload,
+            "detections": [det_obj],
+            "primary_detection": det_obj,
+            "eval_result": eval_result,
+            "event_id": event_id,
+            "intrusion_id": intrusion_id,
+            "camera_id": camera_id,
+            "node_name": node_name,
+            "infer_time_ms": 1.2,
+            "source": "MANUAL_TRIGGER",
+            "annotated_b64": annotated_b64,
+            "now_iso": now_iso,
+            "time_fmt": time_fmt,
+            "trigger_deterrent": payload.trigger_deterrent,
+        },
+        daemon=True,
+    ).start()
+
+    return {
+        "status": "active",
+        "active": True,
+        "species": det_obj["class"],
+        "detection": response_payload,
     }
 
 

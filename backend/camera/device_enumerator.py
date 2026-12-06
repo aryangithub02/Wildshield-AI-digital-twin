@@ -5,6 +5,7 @@ Discovers hardware webcams and DirectShow virtual camera bridges (DroidCam, OBS 
 
 import subprocess
 import re
+import sys
 import cv2
 import time
 from typing import List, Dict, Any
@@ -21,6 +22,11 @@ def get_dshow_devices(force_refresh: bool = False) -> List[Dict[str, Any]]:
     global _CACHED_DEVICES, _LAST_ENUM_TIME
     now = time.time()
     if not force_refresh and _CACHED_DEVICES and (now - _LAST_ENUM_TIME < 5.0):
+        return _CACHED_DEVICES
+
+    if sys.platform != "win32":
+        _CACHED_DEVICES = []
+        _LAST_ENUM_TIME = now
         return _CACHED_DEVICES
 
     devices = []

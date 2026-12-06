@@ -6,9 +6,10 @@ import {
   ShieldAlert, Activity, Server, Globe, Sliders, Smartphone, Laptop
 } from 'lucide-react';
 import SpeciesUrlManager from './SpeciesUrlManager';
+import { getApiBaseUrl } from '../utils/apiUrl';
 
 export default function TargetTriggerController({
-  apiBaseUrl = "http://127.0.0.1:8000",
+  apiBaseUrl = getApiBaseUrl(),
   compact = false,
   onTargetChange = null,
   showTitle = true,
