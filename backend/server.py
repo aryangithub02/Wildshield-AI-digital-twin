@@ -19,10 +19,10 @@ import urllib.error
 
 logger = logging.getLogger("WildShield.Server")
 
-from fastapi import FastAPI, File, UploadFile, Form, HTTPException, WebSocket, WebSocketDisconnect, Query, Depends
+from fastapi import FastAPI, File, UploadFile, Form, HTTPException, WebSocket, WebSocketDisconnect, Query, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse, Response
 from pydantic import BaseModel
 from PIL import Image, ImageDraw, ImageFont
 import cv2
@@ -499,16 +499,13 @@ def stop_camera_pipeline():
     esp32_service.deactivate(reason="Camera pipeline stopped")
 
 
-def generate_camera_mjpeg_stream(mode: str = "annotated"):
-    """
-    Ultra-low-latency MJPEG stream generator.
-    Delivers the newest frame directly from the shared buffer without delay.
-    In 'annotated' mode draws YOLO bounding boxes, class labels, and confidence
-    scores directly onto each frame using the temporally-stable LATEST_DETECTIONS.
-    """
-    encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 82]
+_STREAM_FRAME_CACHE_LOCK = threading.Lock()
+_STREAM_FRAME_CACHE: Dict[str, Tuple[int, str, bytes]] = {}
 
-    # Threat colour map
+
+def _encode_camera_frame(mode: str = "annotated") -> bytes:
+    """Render and JPEG-encode the newest camera frame (cached by seq + detection state)."""
+    encode_params = [int(cv2.IMWRITE_JPEG_QUALITY), 82]
     THREAT_COLORS = {
         "CRITICAL": (0, 0, 220),
         "HIGH":     (0, 80, 255),
@@ -519,143 +516,151 @@ def generate_camera_mjpeg_stream(mode: str = "annotated"):
     }
     HIGH_RISK_SPECIES = {"Human", "Tiger", "Asiatic Lion", "Gaur", "Wild Boar", "Nilgai"}
 
-    while True:
-        success, frame, ts, seq = LOW_LATENCY_CAPTURE.get_latest_frame(copy=(mode == "annotated"))
+    success, frame, ts, seq = LOW_LATENCY_CAPTURE.get_latest_frame(copy=(mode == "annotated"))
 
-        # ── Standby frame when camera is not yet connected ──────────────────────
-        if not success or frame is None:
-            standby = np.zeros((480, 640, 3), dtype=np.uint8)
-            cv2.rectangle(standby, (0, 0), (640, 40), (15, 23, 42), -1)
-            cv2.putText(standby, "WILDSHIELD AI", (12, 26),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.70, (0, 230, 118), 2, cv2.LINE_AA)
-            cv2.putText(standby, f"Connecting to {LOW_LATENCY_CAPTURE.name}...", (80, 230),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA)
-            cv2.putText(standby, f"Source  \u2192  {LOW_LATENCY_CAPTURE.name} [Idx {LOW_LATENCY_CAPTURE.camera_index}]  \u2192  OpenCV", (80, 260),
-                        cv2.FONT_HERSHEY_SIMPLEX, 0.42, (100, 140, 180), 1, cv2.LINE_AA)
-            frame_to_send = standby
+    with LATEST_DETECTIONS_LOCK:
+        dets = list(LATEST_DETECTIONS)
+        threat = LATEST_THREAT
 
-        # ── Annotated live feed ──────────────────────────────────────────────────
-        elif mode == "annotated":
-            annotated = frame
-            h, w = annotated.shape[:2]
+    det_sig = f"{threat}:{len(dets)}:{dets[0].get('detection_id', '') if dets else ''}:{dets[0].get('temporal_confirmed', False) if dets else ''}"
+    if success and frame is not None:
+        with _STREAM_FRAME_CACHE_LOCK:
+            cached = _STREAM_FRAME_CACHE.get(mode)
+            if cached and cached[0] == seq and cached[1] == det_sig:
+                return cached[2]
 
-            with LATEST_DETECTIONS_LOCK:
-                dets = list(LATEST_DETECTIONS)
-                threat = LATEST_THREAT
+    if not success or frame is None:
+        standby = np.zeros((480, 640, 3), dtype=np.uint8)
+        cv2.rectangle(standby, (0, 0), (640, 40), (15, 23, 42), -1)
+        cv2.putText(standby, "WILDSHIELD AI", (12, 26),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.70, (0, 230, 118), 2, cv2.LINE_AA)
+        cv2.putText(standby, f"Connecting to {LOW_LATENCY_CAPTURE.name}...", (80, 230),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.55, (200, 200, 200), 1, cv2.LINE_AA)
+        cv2.putText(standby, f"Source  ->  {LOW_LATENCY_CAPTURE.name} [Idx {LOW_LATENCY_CAPTURE.camera_index}]  ->  OpenCV", (80, 260),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.42, (100, 140, 180), 1, cv2.LINE_AA)
+        frame_to_send = standby
+    elif mode == "annotated":
+        annotated = frame
+        h, w = annotated.shape[:2]
 
-            # Draw each detection bounding box
-            for det in dets:
-                bx = det.get("bbox", [])
-                if len(bx) != 4:
-                    continue
-                x1, y1, x2, y2 = [int(v) for v in bx]
-                # Clamp to frame bounds
-                x1, y1 = max(0, x1), max(0, y1)
-                x2, y2 = min(w - 1, x2), min(h - 1, y2)
+        for det in dets:
+            bx = det.get("bbox", [])
+            if len(bx) != 4:
+                continue
+            x1, y1, x2, y2 = [int(v) for v in bx]
+            x1, y1 = max(0, x1), max(0, y1)
+            x2, y2 = min(w - 1, x2), min(h - 1, y2)
 
-                det_conf = float(det.get("confidence", 0.0))
-                det_pct  = det.get("confidence_pct", round(det_conf * 100, 1))
-                raw_cls  = det.get("raw_class") or det.get("class", "Target")
-                is_confirmed = det.get("temporal_confirmed", False)
-                det_status = det.get("detection_status", "UNKNOWN")
+            det_conf = float(det.get("confidence", 0.0))
+            det_pct  = det.get("confidence_pct", round(det_conf * 100, 1))
+            raw_cls  = det.get("raw_class") or det.get("class", "Target")
+            is_confirmed = det.get("temporal_confirmed", False)
 
-                # USER REQUIREMENT: Only show detections with confidence over 75%
-                if det_conf < 0.75:
-                    continue
+            if det_conf < 0.75:
+                continue
 
-                if is_confirmed:
-                    # Confirmed: sustained for >= 2.5s
-                    is_high_risk = (raw_cls in HIGH_RISK_SPECIES or threat in ("CRITICAL", "HIGH"))
-                    bbox_color = (0, 0, 220) if is_high_risk else (0, 230, 118)
-                    label_bg = bbox_color
-                    label = f" {raw_cls}  {det_pct}%  [CONFIRMED] "
-                    thickness = 3 if is_high_risk else 2
-                else:
-                    # High confidence (>= 75%) but currently confirming (elapsed < 2.5s)
-                    elapsed = det.get("temporal_elapsed_sec", 0.0)
-                    bbox_color = (255, 200, 0)  # Cyan in BGR
-                    label_bg = (200, 160, 0)
-                    label = f" {raw_cls}  {det_pct}%  [CONFIRMING {elapsed:.1f}s/2.5s] "
-                    thickness = 2
-
-                cv2.rectangle(annotated, (x1, y1), (x2, y2), bbox_color, thickness)
-
-                # Label badge above the box
-                font_scale = 0.44
-                font_thickness = 1
-                (tw, th), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness)
-                badge_y1 = max(0, y1 - th - baseline - 6)
-                badge_y2 = y1
-                # Filled badge rectangle
-                cv2.rectangle(annotated, (x1, badge_y1), (x1 + tw + 2, badge_y2), label_bg, -1)
-                cv2.putText(annotated, label,
-                            (x1 + 1, badge_y2 - baseline - 1),
-                            cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255),
-                            font_thickness, cv2.LINE_AA)
-
-                # Small confidence bar below label (visual confidence indicator)
-                bar_w = int(tw * min(1.0, det_conf))
-                cv2.rectangle(annotated, (x1, y2 + 2), (x1 + tw, y2 + 5), (60, 60, 60), -1)
-                cv2.rectangle(annotated, (x1, y2 + 2), (x1 + bar_w, y2 + 5), bbox_color, -1)
-
-            # ── Top HUD bar ──────────────────────────────────────────────────────
-            hud_h = 32
-            overlay = annotated.copy()
-            cv2.rectangle(overlay, (0, 0), (w, hud_h), (10, 15, 30), -1)
-            cv2.addWeighted(overlay, 0.80, annotated, 0.20, 0, annotated)
-
-            hud_color = THREAT_COLORS.get(threat, (0, 230, 118))
-            cam_metrics = LOW_LATENCY_CAPTURE.get_metrics()
-            fps_val = cam_metrics.get("measured_fps", 0.0)
-            cv2.putText(annotated, "WILDSHIELD AI",
-                        (10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 230, 118), 2, cv2.LINE_AA)
-            cv2.putText(annotated, f"{LOW_LATENCY_CAPTURE.name} [Idx {LOW_LATENCY_CAPTURE.camera_index}]  {fps_val:.1f} FPS",
-                        (170, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (160, 180, 200), 1, cv2.LINE_AA)
-            threat_tag = f"THREAT: {threat}"
-            (ttw, _), _ = cv2.getTextSize(threat_tag, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
-            cv2.putText(annotated, threat_tag,
-                        (w - ttw - 10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.48, hud_color, 1, cv2.LINE_AA)
-
-            # ── Bottom status bar ────────────────────────────────────────────────
-            bar_h = 26
-            bot_y = h - bar_h
-            bot_overlay = annotated.copy()
-            cv2.rectangle(bot_overlay, (0, bot_y), (w, h), (10, 15, 30), -1)
-            cv2.addWeighted(bot_overlay, 0.80, annotated, 0.20, 0, annotated)
-
-            confident_dets = [d for d in dets if float(d.get("confidence", 0.0)) >= 0.75]
-            if confident_dets:
-                primary = confident_dets[0]
-                p_conf = float(primary.get("confidence", 0.0))
-                p_pct = primary.get("confidence_pct", round(p_conf * 100, 1))
-                p_cls = primary.get("raw_class") or primary.get("class", "?")
-                p_confirmed = primary.get("temporal_confirmed", False)
-                if p_confirmed:
-                    status_txt = f"STATUS: CONFIRMED (>= 75% \u2022 Sustained) | {p_cls} {p_pct}% | THREAT: {threat}"
-                    status_color = hud_color
-                else:
-                    elapsed = primary.get("temporal_elapsed_sec", 0.0)
-                    status_txt = f"STATUS: CONFIRMING ({elapsed:.1f}s / 2.5s) | {p_cls} {p_pct}% | DURATION PENDING"
-                    status_color = (255, 200, 0)
+            if is_confirmed:
+                is_high_risk = (raw_cls in HIGH_RISK_SPECIES or threat in ("CRITICAL", "HIGH"))
+                bbox_color = (0, 0, 220) if is_high_risk else (0, 230, 118)
+                label_bg = bbox_color
+                label = f" {raw_cls}  {det_pct}%  [CONFIRMED] "
+                thickness = 3 if is_high_risk else 2
             else:
-                status_txt = "SCANNING...  Perimeter Clear (Confidence Floor: 75%)"
-                status_color = (120, 140, 160)
+                elapsed = det.get("temporal_elapsed_sec", 0.0)
+                bbox_color = (255, 200, 0)
+                label_bg = (200, 160, 0)
+                label = f" {raw_cls}  {det_pct}%  [CONFIRMING {elapsed:.1f}s/2.5s] "
+                thickness = 2
 
-            cv2.putText(annotated, status_txt,
-                        (10, bot_y + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.44, status_color, 1, cv2.LINE_AA)
+            cv2.rectangle(annotated, (x1, y1), (x2, y2), bbox_color, thickness)
 
-            frame_to_send = annotated
+            font_scale = 0.44
+            font_thickness = 1
+            (tw, th), baseline = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness)
+            badge_y1 = max(0, y1 - th - baseline - 6)
+            badge_y2 = y1
+            cv2.rectangle(annotated, (x1, badge_y1), (x1 + tw + 2, badge_y2), label_bg, -1)
+            cv2.putText(annotated, label,
+                        (x1 + 1, badge_y2 - baseline - 1),
+                        cv2.FONT_HERSHEY_SIMPLEX, font_scale, (255, 255, 255),
+                        font_thickness, cv2.LINE_AA)
 
-        # ── Raw pass-through ─────────────────────────────────────────────────────
+            bar_w = int(tw * min(1.0, det_conf))
+            cv2.rectangle(annotated, (x1, y2 + 2), (x1 + tw, y2 + 5), (60, 60, 60), -1)
+            cv2.rectangle(annotated, (x1, y2 + 2), (x1 + bar_w, y2 + 5), bbox_color, -1)
+
+        hud_h = 32
+        overlay = annotated.copy()
+        cv2.rectangle(overlay, (0, 0), (w, hud_h), (10, 15, 30), -1)
+        cv2.addWeighted(overlay, 0.80, annotated, 0.20, 0, annotated)
+
+        hud_color = THREAT_COLORS.get(threat, (0, 230, 118))
+        cam_metrics = LOW_LATENCY_CAPTURE.get_metrics()
+        fps_val = cam_metrics.get("measured_fps", 0.0)
+        cv2.putText(annotated, "WILDSHIELD AI",
+                    (10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.58, (0, 230, 118), 2, cv2.LINE_AA)
+        cv2.putText(annotated, f"{LOW_LATENCY_CAPTURE.name} [Idx {LOW_LATENCY_CAPTURE.camera_index}]  {fps_val:.1f} FPS",
+                    (170, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.42, (160, 180, 200), 1, cv2.LINE_AA)
+        threat_tag = f"THREAT: {threat}"
+        (ttw, _), _ = cv2.getTextSize(threat_tag, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
+        cv2.putText(annotated, threat_tag,
+                    (w - ttw - 10, 21), cv2.FONT_HERSHEY_SIMPLEX, 0.48, hud_color, 1, cv2.LINE_AA)
+
+        bar_h = 26
+        bot_y = h - bar_h
+        bot_overlay = annotated.copy()
+        cv2.rectangle(bot_overlay, (0, bot_y), (w, h), (10, 15, 30), -1)
+        cv2.addWeighted(bot_overlay, 0.80, annotated, 0.20, 0, annotated)
+
+        confident_dets = [d for d in dets if float(d.get("confidence", 0.0)) >= 0.75]
+        if confident_dets:
+            primary = confident_dets[0]
+            p_conf = float(primary.get("confidence", 0.0))
+            p_pct = primary.get("confidence_pct", round(p_conf * 100, 1))
+            p_cls = primary.get("raw_class") or primary.get("class", "?")
+            p_confirmed = primary.get("temporal_confirmed", False)
+            if p_confirmed:
+                status_txt = f"STATUS: CONFIRMED (>= 75% \u2022 Sustained) | {p_cls} {p_pct}% | THREAT: {threat}"
+                status_color = hud_color
+            else:
+                elapsed = primary.get("temporal_elapsed_sec", 0.0)
+                status_txt = f"STATUS: CONFIRMING ({elapsed:.1f}s / 2.5s) | {p_cls} {p_pct}% | DURATION PENDING"
+                status_color = (255, 200, 0)
         else:
-            frame_to_send = frame
+            status_txt = "SCANNING...  Perimeter Clear (Confidence Floor: 75%)"
+            status_color = (120, 140, 160)
 
-        ret, jpeg = cv2.imencode('.jpg', frame_to_send, encode_params)
-        if ret:
+        cv2.putText(annotated, status_txt,
+                    (10, bot_y + 18), cv2.FONT_HERSHEY_SIMPLEX, 0.44, status_color, 1, cv2.LINE_AA)
+
+        frame_to_send = annotated
+    else:
+        frame_to_send = frame
+
+    ret, jpeg = cv2.imencode('.jpg', frame_to_send, encode_params)
+    jpg_bytes = jpeg.tobytes() if ret else b""
+    if success and frame is not None and jpg_bytes:
+        with _STREAM_FRAME_CACHE_LOCK:
+            _STREAM_FRAME_CACHE[mode] = (seq, det_sig, jpg_bytes)
+    return jpg_bytes
+
+
+async def generate_camera_mjpeg_stream(mode: str = "annotated", request: Optional[Request] = None):
+    """
+    Async ultra-low-latency MJPEG stream generator.
+    Runs directly on the asyncio event loop so concurrent browser/tunnel streams
+    never block or exhaust FastAPI's worker threadpool.
+    """
+    while True:
+        if request is not None and await request.is_disconnected():
+            break
+
+        jpg_bytes = _encode_camera_frame(mode)
+        if jpg_bytes:
             yield (b'--frame\r\n'
-                   b'Content-Type: image/jpeg\r\n\r\n' + jpeg.tobytes() + b'\r\n')
+                   b'Content-Type: image/jpeg\r\n\r\n' + jpg_bytes + b'\r\n')
 
-        time.sleep(0.02)
+        await asyncio.sleep(0.03)
 
 
 @app.on_event("startup")
@@ -1899,9 +1904,12 @@ async def ingest_device_camera_upload(
         raise HTTPException(status_code=400, detail=f"Failed to process uploaded device frame: {e}")
 
 
-def _generate_device_camera_mjpeg(device_id: str, mode: str):
-    """Stream latest mobile/device camera frames as multipart MJPEG."""
+async def _generate_device_camera_mjpeg(device_id: str, mode: str, request: Optional[Request] = None):
+    """Async stream of latest mobile/device camera frames as multipart MJPEG."""
     while True:
+        if request is not None and await request.is_disconnected():
+            break
+
         with DEVICE_CAMERA_LOCK:
             sess = DEVICE_CAMERA_SESSIONS.get(device_id)
             if sess is None and DEVICE_CAMERA_SESSIONS:
@@ -1920,18 +1928,20 @@ def _generate_device_camera_mjpeg(device_id: str, mode: str):
         if jpg:
             yield (b"--frame\r\n"
                    b"Content-Type: image/jpeg\r\n\r\n" + jpg + b"\r\n")
-        time.sleep(0.08)
+        await asyncio.sleep(0.08)
 
 
 @app.get("/api/device-camera/stream")
-def get_device_camera_stream(
+async def get_device_camera_stream(
+    request: Request,
     device_id: str = Query("mobile-cam"),
     mode: Literal["annotated", "raw"] = Query("annotated"),
 ):
     """Live MJPEG stream of the connected mobile/browser device camera with YOLO bounding boxes."""
     return StreamingResponse(
-        _generate_device_camera_mjpeg(device_id, mode),
+        _generate_device_camera_mjpeg(device_id, mode, request=request),
         media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
@@ -2062,20 +2072,36 @@ def get_droidcam_status(ip: str = Query("192.168.1.8"), port: int = Query(4747))
 
 @app.get("/api/camera/stream")
 @app.get("/api/stream")
-def get_camera_stream(mode: Literal["annotated", "raw"] = Query("annotated")):
+async def get_camera_stream(
+    request: Request,
+    mode: Literal["annotated", "raw"] = Query("annotated"),
+):
     """
     Browser-compatible multipart MJPEG live video stream.
     Directly embeddable in React <img> tags: <img src="/api/camera/stream" />
     """
     start_camera_pipeline()
     return StreamingResponse(
-        generate_camera_mjpeg_stream(mode),
-        media_type="multipart/x-mixed-replace; boundary=frame"
+        generate_camera_mjpeg_stream(mode, request=request),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
+    )
+
+
+@app.get("/api/camera/snapshot")
+async def get_camera_snapshot(mode: Literal["annotated", "raw"] = Query("raw")):
+    """Single JPEG frame snapshot for lightweight thumbnail previews without holding an MJPEG socket."""
+    start_camera_pipeline()
+    jpg_bytes = _encode_camera_frame(mode)
+    return Response(
+        content=jpg_bytes,
+        media_type="image/jpeg",
+        headers={"Cache-Control": "no-store, no-cache, must-revalidate"},
     )
 
 
 @app.get("/api/camera/status")
-def get_camera_status():
+async def get_camera_status():
     """Returns telemetry of the V380 Pro -> OBS Virtual Camera integration.
     
     IMPORTANT: latest_detection is built from the live LATEST_DETECTIONS snapshot

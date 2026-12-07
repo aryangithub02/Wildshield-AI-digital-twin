@@ -55,6 +55,7 @@ export default function AIDetectionTab({
   });
   const [v380StreamMode, setV380StreamMode] = useState('annotated'); // 'annotated' | 'raw'
   const [v380StreamKey, setV380StreamKey] = useState(Date.now());
+  const [thumbTick, setThumbTick] = useState(Date.now());
   const [v380CameraStatus, setV380CameraStatus] = useState(null);
   const [showArchitectureModal, setShowArchitectureModal] = useState(false);
 
@@ -402,6 +403,13 @@ export default function AIDetectionTab({
       if (timer) clearInterval(timer);
     };
   }, [sourceMode, apiBaseUrl, onLiveDetection]);
+
+  // Refresh lightweight thumbnail snapshot every 3s (avoids opening 4 extra persistent MJPEG streams)
+  useEffect(() => {
+    if (sourceMode !== 'v380_stream') return undefined;
+    const t = setInterval(() => setThumbTick(Date.now()), 3000);
+    return () => clearInterval(t);
+  }, [sourceMode]);
 
   // Ensure stream is attached to video element whenever streamRef or webcamActive changes
   useEffect(() => {
@@ -1112,6 +1120,7 @@ export default function AIDetectionTab({
   const streamSrcUrl = feedSourceType === 'direct'
     ? safeDirectFeed
     : mainStreamWithParams;
+  const thumbSnapshotUrl = `${MAIN_LIVE_STREAM_URL.replace(/\/api\/stream$/, '/api/camera/snapshot')}?mode=raw&t=${thumbTick}`;
 
   return (
     <div className="space-y-4 select-none text-left font-sans pb-10">
@@ -1791,7 +1800,7 @@ export default function AIDetectionTab({
                   </div>
                   <div className="aspect-[4/3] w-full relative overflow-hidden bg-black flex items-center justify-center">
                     <img 
-                      src={streamSrcUrl} 
+                      src={thumbSnapshotUrl} 
                       alt="3-Lens All" 
                       style={getCameraCropStyle('all')} 
                       className="group-hover:scale-105 transition-transform duration-300"
@@ -1824,7 +1833,7 @@ export default function AIDetectionTab({
                   </div>
                   <div className="aspect-[4/3] w-full relative overflow-hidden bg-black">
                     <img 
-                      src={streamSrcUrl} 
+                      src={thumbSnapshotUrl} 
                       alt="Cam 1 Top" 
                       style={getCameraCropStyle('cam1')} 
                       className="group-hover:scale-105 transition-transform duration-300"
@@ -1857,7 +1866,7 @@ export default function AIDetectionTab({
                   </div>
                   <div className="aspect-[4/3] w-full relative overflow-hidden bg-black">
                     <img 
-                      src={streamSrcUrl} 
+                      src={thumbSnapshotUrl} 
                       alt="Cam 2 Mid" 
                       style={getCameraCropStyle('cam2')} 
                       className="group-hover:scale-105 transition-transform duration-300"
@@ -1890,7 +1899,7 @@ export default function AIDetectionTab({
                   </div>
                   <div className="aspect-[4/3] w-full relative overflow-hidden bg-black">
                     <img 
-                      src={streamSrcUrl} 
+                      src={thumbSnapshotUrl} 
                       alt="Cam 3 PTZ" 
                       style={getCameraCropStyle('cam3')} 
                       className="group-hover:scale-105 transition-transform duration-300"
