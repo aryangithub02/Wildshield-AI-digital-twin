@@ -4,8 +4,9 @@
  * instead of hitting mixed-content http://127.0.0.1:8000 URLs.
  */
 
-const RENDER_BACKEND_URL = "https://wildshield-ai-digital-twin-1.onrender.com";
-const RENDER_WS_URL = "wss://wildshield-ai-digital-twin-1.onrender.com/ws";
+const MAIN_STREAM_BACKEND_URL = "https://consultation-honors-britannica-rebound.trycloudflare.com";
+const MAIN_STREAM_WS_URL = "wss://consultation-honors-britannica-rebound.trycloudflare.com/ws";
+export const MAIN_LIVE_STREAM_URL = `${MAIN_STREAM_BACKEND_URL}/api/stream`;
 
 export function isLocalNetworkHost(hostname) {
   if (!hostname) return true;
@@ -33,12 +34,12 @@ export function getApiBaseUrl() {
     return `http://${hostname}:8000`;
   }
 
-  // Deployed static frontend (Vercel / Render): use configured remote backend
+  // Deployed static frontend (Vercel / Render): use configured remote backend or main Cloudflare tunnel
   if (isDeployedCloudHost(hostname)) {
     if (envUrl && !envUrl.includes("127.0.0.1") && !envUrl.includes("localhost")) {
       return envUrl;
     }
-    return RENDER_BACKEND_URL;
+    return MAIN_STREAM_BACKEND_URL;
   }
 
   // Tunnel / ngrok / reverse-proxied Vite dev host: use same-origin Vite proxy (/api -> 127.0.0.1:8000)
@@ -60,7 +61,7 @@ export function getWsUrl() {
     if (envWs && !envWs.includes("127.0.0.1") && !envWs.includes("localhost")) {
       return envWs;
     }
-    return RENDER_WS_URL;
+    return MAIN_STREAM_WS_URL;
   }
 
   // Tunnel / ngrok: route WebSocket through same-origin Vite proxy (/ws -> ws://127.0.0.1:8000)

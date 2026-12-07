@@ -35,7 +35,7 @@ def get_dshow_devices(force_refresh: bool = False) -> List[Dict[str, Any]]:
             ['ffmpeg', '-list_devices', 'true', '-f', 'dshow', '-i', 'dummy'],
             capture_output=True,
             text=True,
-            timeout=2.5,
+            timeout=5.0,
             encoding='utf-8',
             errors='ignore'
         )

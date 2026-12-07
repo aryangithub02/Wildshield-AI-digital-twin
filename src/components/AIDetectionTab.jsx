@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import { getTranslation } from '../utils/translations';
 import { SPECIES_TAXONOMY, getSpeciesMetadataByName } from '../utils/speciesMapping';
-import { getApiBaseUrl } from '../utils/apiUrl';
+import { getApiBaseUrl, MAIN_LIVE_STREAM_URL } from '../utils/apiUrl';
 import TargetTriggerController from './TargetTriggerController';
 import V380CameraMovementController from './V380CameraMovementController';
 
@@ -38,17 +38,21 @@ export default function AIDetectionTab({
   const [selectedNodeId, setSelectedNodeId] = useState(1);
 
   // V380 Pro Live Stream State
-  const [directFeedUrl, setDirectFeedUrl] = useState(() => 
-    localStorage.getItem('wildshield_v380_direct_feed_url') || 'http://localhost:8080/mjpeg'
-  );
-  // Default to 'annotated' (/api/camera/stream) so OBS Virtual Camera stream is active by default
+  const [directFeedUrl, setDirectFeedUrl] = useState(() => {
+    const saved = localStorage.getItem('wildshield_v380_direct_feed_url');
+    if (!saved || saved === 'http://localhost:8080/mjpeg') return MAIN_LIVE_STREAM_URL;
+    return saved;
+  });
+  // Default to 'annotated' (main Cloudflare /api/stream) so live OBS Virtual Camera stream is active by default
   const [feedSourceType, setFeedSourceType] = useState(() => 
     localStorage.getItem('wildshield_feed_source_type') || 'annotated'
-  ); // 'annotated' (/api/camera/stream) | 'raw' (/api/camera/stream?mode=raw) | 'direct' (http://localhost:8080/mjpeg)
+  ); // 'annotated' | 'raw' | 'direct'
   const [showFeedUrlEditor, setShowFeedUrlEditor] = useState(false);
-  const [customFeedUrlInput, setCustomFeedUrlInput] = useState(() => 
-    localStorage.getItem('wildshield_v380_direct_feed_url') || 'http://localhost:8080/mjpeg'
-  );
+  const [customFeedUrlInput, setCustomFeedUrlInput] = useState(() => {
+    const saved = localStorage.getItem('wildshield_v380_direct_feed_url');
+    if (!saved || saved === 'http://localhost:8080/mjpeg') return MAIN_LIVE_STREAM_URL;
+    return saved;
+  });
   const [v380StreamMode, setV380StreamMode] = useState('annotated'); // 'annotated' | 'raw'
   const [v380StreamKey, setV380StreamKey] = useState(Date.now());
   const [v380CameraStatus, setV380CameraStatus] = useState(null);
@@ -1099,14 +1103,15 @@ export default function AIDetectionTab({
     }
   };
 
-  // Live video stream URL: Directly from http://localhost:8080/mjpeg when feedSourceType is 'direct' (local HTTP only)
+  // Main live video stream URL (uses Cloudflare tunnel URL for live streaming)
   const isHttpsOrigin = typeof window !== 'undefined' && window.location.protocol === 'https:';
+  const mainStreamWithParams = `${MAIN_LIVE_STREAM_URL}?mode=${v380StreamMode}&t=${v380StreamKey}`;
   const safeDirectFeed = (isHttpsOrigin && directFeedUrl.startsWith('http://'))
-    ? `${apiBaseUrl || ''}/api/camera/stream?mode=${v380StreamMode}&t=${v380StreamKey}`
+    ? mainStreamWithParams
     : `${directFeedUrl}${directFeedUrl.includes('?') ? '&' : '?'}t=${v380StreamKey}`;
   const streamSrcUrl = feedSourceType === 'direct'
     ? safeDirectFeed
-    : `${apiBaseUrl || ''}/api/camera/stream?mode=${v380StreamMode}&t=${v380StreamKey}`;
+    : mainStreamWithParams;
 
   return (
     <div className="space-y-4 select-none text-left font-sans pb-10">
@@ -1305,6 +1310,7 @@ export default function AIDetectionTab({
                 <button
                   onClick={() => {
                     setFeedSourceType('annotated');
+                    setV380StreamMode('annotated');
                     localStorage.setItem('wildshield_feed_source_type', 'annotated');
                   }}
                   className={`px-2.5 py-1 rounded font-bold transition-all flex items-center gap-1.5 ${
@@ -1312,7 +1318,7 @@ export default function AIDetectionTab({
                       ? 'bg-emerald-500 text-slate-950 shadow-[0_0_10px_rgba(16,185,129,0.4)]'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
-                  title="Live OBS Virtual Camera stream with real-time YOLOv11 bounding boxes via backend port 8000"
+                  title="Live stream with real-time YOLOv11 bounding boxes"
                 >
                   <Sparkles className="h-3 w-3" />
                   <span>OBS AI HUD</span>
@@ -1320,6 +1326,7 @@ export default function AIDetectionTab({
                 <button
                   onClick={() => {
                     setFeedSourceType('raw');
+                    setV380StreamMode('raw');
                     localStorage.setItem('wildshield_feed_source_type', 'raw');
                   }}
                   className={`px-2.5 py-1 rounded font-bold transition-all flex items-center gap-1.5 ${
@@ -1327,7 +1334,7 @@ export default function AIDetectionTab({
                       ? 'bg-blue-500 text-white shadow-[0_0_10px_rgba(59,130,246,0.4)]'
                       : 'text-slate-400 hover:text-slate-200'
                   }`}
-                  title="Clean OBS Virtual Camera stream without bounding boxes"
+                  title="Clean live stream without bounding boxes"
                 >
                   <Video className="h-3 w-3" />
                   <span>RAW OBS</span>
@@ -1421,6 +1428,17 @@ export default function AIDetectionTab({
           </div>
           <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">
             <span className="text-slate-500">Presets:</span>
+            <button
+              onClick={() => {
+                setCustomFeedUrlInput(MAIN_LIVE_STREAM_URL);
+                setDirectFeedUrl(MAIN_LIVE_STREAM_URL);
+                localStorage.setItem('wildshield_v380_direct_feed_url', MAIN_LIVE_STREAM_URL);
+                setV380StreamKey(Date.now());
+              }}
+              className="px-2 py-0.5 rounded bg-emerald-950/60 border border-emerald-500/50 hover:border-emerald-400 text-emerald-300 transition-colors"
+            >
+              Main Stream
+            </button>
             <button
               onClick={() => {
                 setCustomFeedUrlInput('http://localhost:8080/mjpeg');
