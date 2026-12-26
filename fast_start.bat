@@ -8,7 +8,7 @@ echo ================================================================
 echo.
 
 set "PROJECT_DIR=%~dp0"
-cd /d "%PROJECT_DIR%"
+cd /d "%PROJECT_DIR%"z
 
 :: Clean up any orphaned process on port 8000
 powershell -NoProfile -Command "$conns = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue; if ($conns) { foreach ($c in $conns) { if ($c.OwningProcess -gt 0) { Write-Host '[INFO] Freeing port 8000 from old PID:' $c.OwningProcess; Stop-Process -Id $c.OwningProcess -Force -ErrorAction SilentlyContinue } } }" 2>nul

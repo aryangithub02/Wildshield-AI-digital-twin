@@ -1111,16 +1111,61 @@ export default function AIDetectionTab({
     }
   };
 
-  // Main live video stream URL (uses Cloudflare tunnel URL for live streaming)
+  // Main live video stream URL (browsers cannot render rtsp:// directly, so RTSP/network streams are ingested by backend /api/stream)
   const isHttpsOrigin = typeof window !== 'undefined' && window.location.protocol === 'https:';
-  const mainStreamWithParams = `${MAIN_LIVE_STREAM_URL}?mode=${v380StreamMode}&t=${v380StreamKey}`;
-  const safeDirectFeed = (isHttpsOrigin && directFeedUrl.startsWith('http://'))
+  const backendStreamBase = apiBaseUrl ? `${apiBaseUrl}/api/stream` : MAIN_LIVE_STREAM_URL;
+  const mainStreamWithParams = `${backendStreamBase}?mode=${v380StreamMode}&t=${v380StreamKey}`;
+  const isRtspOrNonBrowserUrl = /^(rtsp|rtsps|rtmp|udp):\/\//i.test(directFeedUrl);
+  const safeDirectFeed = (isRtspOrNonBrowserUrl || (isHttpsOrigin && directFeedUrl.startsWith('http://')))
     ? mainStreamWithParams
     : `${directFeedUrl}${directFeedUrl.includes('?') ? '&' : '?'}t=${v380StreamKey}`;
   const streamSrcUrl = feedSourceType === 'direct'
     ? safeDirectFeed
     : mainStreamWithParams;
-  const thumbSnapshotUrl = `${MAIN_LIVE_STREAM_URL.replace(/\/api\/stream$/, '/api/camera/snapshot')}?mode=raw&t=${thumbTick}`;
+  const thumbSnapshotUrl = `${(apiBaseUrl || MAIN_LIVE_STREAM_URL.replace(/\/api\/stream$/, ''))}/api/camera/snapshot?mode=raw&t=${thumbTick}`;
+
+  const handleApplyStreamUrl = async (rawUrl) => {
+    const clean = (rawUrl || '').trim();
+    if (!clean) return;
+    setDirectFeedUrl(clean);
+    setCustomFeedUrlInput(clean);
+    localStorage.setItem('wildshield_v380_direct_feed_url', clean);
+
+    const isRtspOrIngest = /^(rtsp|rtsps|rtmp|udp):\/\//i.test(clean);
+    if (isRtspOrIngest) {
+      setSwitchingCamera(true);
+      setFeedSourceType('annotated');
+      localStorage.setItem('wildshield_feed_source_type', 'annotated');
+      setPtzActionMessage(`⚡ Connecting backend to ${clean}...`);
+      try {
+        const res = await fetch(`${apiBaseUrl || ''}/api/camera/switch`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ source: clean, name: `RTSP Stream` })
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setPtzActionMessage(
+            data.success
+              ? `✅ RTSP Connected (${data.resolution})`
+              : `⚠️ Connecting to RTSP stream (retrying in background)...`
+          );
+        } else {
+          setPtzActionMessage(`⚠️ Backend could not switch to RTSP URL`);
+        }
+      } catch (err) {
+        setPtzActionMessage(`⚠️ Backend unreachable for RTSP switch`);
+      } finally {
+        setSwitchingCamera(false);
+        if (ptzTimeoutRef.current) clearTimeout(ptzTimeoutRef.current);
+        ptzTimeoutRef.current = setTimeout(() => setPtzActionMessage(null), 3500);
+      }
+    }
+
+    setV380StreamKey(Date.now());
+    setThumbTick(Date.now());
+    setShowFeedUrlEditor(false);
+  };
 
   return (
     <div className="space-y-4 select-none text-left font-sans pb-10">
@@ -1414,12 +1459,14 @@ export default function AIDetectionTab({
             <span className="flex items-center gap-1.5 text-emerald-400 font-bold">
               <Radio className="h-3.5 w-3.5 animate-pulse" />
               MJPEG STREAM URL:
+              STREAM / RTSP URL:
             </span>
             <input
               type="text"
               value={customFeedUrlInput}
               onChange={(e) => setCustomFeedUrlInput(e.target.value)}
               placeholder="http://localhost:8080/mjpeg"
+              placeholder="rtsp://172.16.28.82:8554/mystream/wildlife or http://..."
               className="bg-black border border-slate-700 focus:border-emerald-500 rounded-lg px-3 py-1 text-emerald-300 font-mono text-xs w-72 sm:w-96 focus:outline-none focus:ring-1 focus:ring-emerald-500"
             />
             <button
@@ -1431,8 +1478,12 @@ export default function AIDetectionTab({
                 setShowFeedUrlEditor(false);
               }}
               className="px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs shadow-md transition-all"
+              onClick={() => handleApplyStreamUrl(customFeedUrlInput)}
+              disabled={switchingCamera}
+              className="px-3 py-1 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold rounded-lg text-xs shadow-md transition-all disabled:opacity-60"
             >
               Apply Feed
+              {switchingCamera ? 'Connecting...' : 'Apply Feed'}
             </button>
           </div>
           <div className="flex items-center gap-2 text-[10px] font-mono text-slate-400">

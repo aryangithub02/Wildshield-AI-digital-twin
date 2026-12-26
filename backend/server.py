@@ -2142,8 +2142,11 @@ async def get_camera_status():
         }
 
     is_net = isinstance(metrics["source"], str) and metrics["source"].startswith(("http://", "https://"))
+    raw_src = metrics.get("raw_source", metrics["source"])
+    is_net = isinstance(raw_src, str) and raw_src.lower().startswith(("http://", "https://", "rtsp://", "rtsps://", "rtmp://", "udp://"))
     pipe_str = (
         f"V380 Wi-Fi Camera -> V380 Streamer ({metrics['source']}) -> LowLatencyCapture (FFMPEG, Buffer=1) -> FastAPI"
+        f"Network / RTSP Stream ({raw_src}) -> LowLatencyCapture (FFmpeg, Buffer=1) -> FastAPI"
         if is_net
         else f"V380 Pro -> OBS Window Capture -> OBS Virtual Camera -> LowLatencyCapture (DirectShow, Buffer=1) -> FastAPI"
     )
@@ -2197,6 +2200,13 @@ class SwitchCameraRequest(BaseModel):
 @app.post("/api/camera/switch")
 def switch_camera(payload: SwitchCameraRequest):
     """Switch camera source dynamically (e.g. index 0 for Integrated Camera, 1 for DroidCam, 2 for OBS Virtual Cam)."""
+    """Switch camera source dynamically (e.g. device index 0/1/2 or RTSP/HTTP stream URL)."""
+    global AI_INFERENCE_ACTIVE, AI_INFERENCE_THREAD
+    target_source = payload.source.strip() if isinstance(payload.source, str) else payload.source
+    is_net = isinstance(target_source, str) and target_source.lower().startswith(
+        ("http://", "https://", "rtsp://", "rtsps://", "rtmp://", "udp://")
+    )
+
     name = payload.name
     if not name:
         devs = get_dshow_devices()
@@ -2204,16 +2214,33 @@ def switch_camera(payload: SwitchCameraRequest):
             if d["index"] == payload.source:
                 name = d["name"]
                 break
+        if is_net:
+            name = f"RTSP / Network Stream ({target_source})"
+        else:
+            devs = get_dshow_devices()
+            for d in devs:
+                if d["index"] == target_source:
+                    name = d["name"]
+                    break
     if not name:
         name = f"Camera Device [Index {payload.source}]"
+        name = f"Camera Device [Index {target_source}]"
 
     success = LOW_LATENCY_CAPTURE.switch_camera(payload.source, name=name)
+    success = LOW_LATENCY_CAPTURE.switch_camera(target_source, name=name)
+    if not AI_INFERENCE_ACTIVE:
+        AI_INFERENCE_ACTIVE = True
+        AI_INFERENCE_THREAD = threading.Thread(target=ai_inference_worker, name="AIInferenceWorkerThread", daemon=True)
+        AI_INFERENCE_THREAD.start()
+
     metrics = LOW_LATENCY_CAPTURE.get_metrics()
     return {
         "success": success,
         "source": payload.source,
+        "source": target_source,
         "name": LOW_LATENCY_CAPTURE.name,
         "status": "connected" if LOW_LATENCY_CAPTURE.is_connected else "connecting",
+        "stream_url": "/api/camera/stream",
         "resolution": metrics.get("resolution", "640x480"),
         "metrics": metrics
     }

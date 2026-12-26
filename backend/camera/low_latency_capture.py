@@ -127,13 +127,22 @@ class LowLatencyCaptureService:
                     pass
                 self._cap = None
 
-            is_network = isinstance(self.source, str) and self.source.lower().startswith(("http://", "https://", "rtsp://", "udp://"))
+            is_network = isinstance(self.source, str) and self.source.lower().startswith(("http://", "https://", "rtsp://", "rtsps://", "rtmp://", "udp://"))
             logger.info(f"Opening '{self.name}' on source {self.source} (is_network={is_network})...")
             
             try:
                 if is_network:
                     backend = cv2.CAP_FFMPEG if hasattr(cv2, 'CAP_FFMPEG') else cv2.CAP_ANY
-                    cap = cv2.VideoCapture(self.source, backend)
+                    if str(self.source).lower().startswith(("rtsp://", "rtsps://")):
+                        os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;tcp|stimeout;5000000|fflags;nobuffer|flags;low_delay"
+                        cap = cv2.VideoCapture(self.source, backend)
+                        if not cap or not cap.isOpened():
+                            if cap:
+                                cap.release()
+                            os.environ["OPENCV_FFMPEG_CAPTURE_OPTIONS"] = "rtsp_transport;udp|stimeout;5000000|fflags;nobuffer|flags;low_delay"
+                            cap = cv2.VideoCapture(self.source, backend)
+                    else:
+                        cap = cv2.VideoCapture(self.source, backend)
                 else:
                     try:
                         dev_idx = int(self.source)
@@ -184,10 +193,11 @@ class LowLatencyCaptureService:
                 except Exception:
                     pass
 
-                # Set dimensions & target FPS
-                cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.target_width))
-                cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.target_height))
-                cap.set(cv2.CAP_PROP_FPS, float(self.target_fps))
+                # Set dimensions & target FPS for local hardware/virtual devices only (avoid breaking RTSP/network streams)
+                if not is_network:
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, float(self.target_width))
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, float(self.target_height))
+                    cap.set(cv2.CAP_PROP_FPS, float(self.target_fps))
 
                 # Verify first frame
                 ret, test_frame = cap.read()
@@ -293,8 +303,14 @@ class LowLatencyCaptureService:
             self._frame_seq = 0
             self._consecutive_failures = 0
 
-        # Attempt immediate reconnect under lock
+        # Attempt immediate reconnect; ensure background capture worker is running for retries
         success = self._open_camera()
+        if not self._running:
+            self._running = True
+            self._fps_window_start = time.perf_counter()
+            self._fps_frame_count = 0
+            self._thread = threading.Thread(target=self._capture_worker, name="LowLatencyCaptureThread", daemon=True)
+            self._thread.start()
         return success
 
     def _capture_worker(self) -> None:
@@ -394,8 +410,10 @@ class LowLatencyCaptureService:
     def get_metrics(self) -> Dict[str, Any]:
         """Returns objective performance metrics for monitoring and debugging."""
         with self._buffer_lock:
+            is_net = isinstance(self.source, str) and self.source.lower().startswith(("http://", "https://", "rtsp://", "rtsps://", "rtmp://", "udp://"))
             return {
-                "source": f"{self.name} [Index {self.camera_index}]",
+                "source": str(self.source) if is_net else f"{self.name} [Index {self.camera_index}]",
+                "raw_source": self.source,
                 "camera_index": self.camera_index,
                 "connected": self._is_connected,
                 "running": self._running,
@@ -409,7 +427,7 @@ class LowLatencyCaptureService:
                 "total_frames_acquired": self._total_frames_acquired,
                 "stale_frames_overwritten": self._stale_frames_overwritten,
                 "buffer_size": 1,
-                "backend": "DirectShow (cv2.CAP_DSHOW)",
+                "backend": "FFmpeg (cv2.CAP_FFMPEG)" if is_net else "DirectShow (cv2.CAP_DSHOW)",
                 "architecture": "Decoupled Dedicated Producer Thread (Zero-Stale-Buffer)"
             }
 
